@@ -122,3 +122,27 @@ class MatchCandidate(Base):
     global_id_b = Column(String(120), nullable=True)
     status = Column(String(20), default="pending", index=True)  # pending | same | different
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class User(Base):
+    __tablename__ = "Users"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String(64), unique=True, index=True, nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    full_name = Column(String(120), nullable=True)
+    role = Column(String(20), default="user", nullable=False)  # admin | user
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class AuditLog(Base):
+    __tablename__ = "AuditLogs"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("Users.id"), nullable=True, index=True)
+    username = Column(String(64), nullable=True)
+    action = Column(String(64), nullable=False, index=True)
+    target_type = Column(String(40), nullable=True)
+    target_id = Column(String(120), nullable=True)
+    detail = Column(JSON, nullable=True)
+    ip_address = Column(String(64), nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), index=True)

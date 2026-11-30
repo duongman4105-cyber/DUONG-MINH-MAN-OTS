@@ -67,3 +67,22 @@ class FeatureData(BaseModel):
         if abs(norm - 1.0) > 1e-2:
             raise ValueError(f"Vector chưa được chuẩn hóa L2 (norm = {norm:.4f}, yêu cầu ≈ 1.0).")
         return v
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class UserCreate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64)
+    password: str = Field(..., min_length=6, max_length=128)
+    full_name: Optional[str] = Field(default=None, max_length=120)
+    role: Literal["admin", "user"] = "user"
+
+
+class UserUpdate(BaseModel):
+    full_name: Optional[str] = Field(default=None, max_length=120)
+    role: Optional[Literal["admin", "user"]] = None
+    is_active: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)

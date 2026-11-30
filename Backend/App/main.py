@@ -13,29 +13,39 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
 import models
 import schemas
+from auth import (
+    create_access_token,
+    ensure_default_admin,
+    get_current_user,
+    get_current_user_for_media,
+    hash_password,
+    log_audit,
+    require_admin,
+    verify_password,
+)
 from config import (
     CORS_ORIGINS,
+    CROPS_DIR,
     HEARTBEAT_OFFLINE_SEC,
     JOB_MAX_RETRIES,
     JOB_TIMEOUT_SEC,
     MAX_CAMERAS,
     MAX_PENDING_JOBS,
     MAX_UPLOAD_MB,
-    STATIC_DIR,
     UPLOADS_DIR,
     WORKER_API_KEY,
 )
-from database import engine, get_db
+from database import SessionLocal, engine, get_db
 from services.tracking_logic import (
     ensure_camera_exists,
     ingest_ai_v1_payload,
@@ -47,7 +57,10 @@ from services.tracking_logic import (
 
 models.Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="MTMCT Backend API", version="2.0.0")
+with SessionLocal() as _init_db:
+    ensure_default_admin(_init_db)
+
+app = FastAPI(title="MTMCT Backend API", version="2.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -57,11 +70,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+@app.get("/health", tags=["System"])
+def health_check():
+    return {"status": "ok", "version": "2.1.0", "server_time": to_vn_iso(now_vn_naive())}
 
 
 # =====================================================================
-# BẢO MẬT WORKER & QUẢN LÝ JOB TREO
+# HELPERS: BẢO MẬT WORKER, ĐƯỜNG DẪN CROP & QUẢN LÝ JOB TREO
 # =====================================================================
 
 def verify_worker_key(x_api_key: Optional[str] = Header(None, alias="X-API-Key")) -> str:
@@ -77,6 +93,12 @@ def _clean_optional_str(value: Optional[str]) -> Optional[str]:
     if not cleaned or cleaned.lower() == "string":
         return None
     return cleaned
+
+
+def _to_crop_url(image_path: Optional[str]) -> Optional[str]:
+    if not image_path:
+        return None
+    return f"/api/v1/crops/{Path(image_path).name}"
 
 
 def _upsert_worker_heartbeat(
@@ -107,13 +129,8 @@ def _upsert_worker_heartbeat(
 
 
 def reclaim_stale_jobs(db: Session) -> int:
-    """Thu hồi các job đang processing nhưng quá hạn heartbeat về lại pending (tối đa JOB_MAX_RETRIES lần)."""
     cutoff = now_vn_naive() - timedelta(seconds=JOB_TIMEOUT_SEC)
-    stale_jobs = (
-        db.query(models.Job)
-        .filter(models.Job.status == "processing")
-        .all()
-    )
+    stale_jobs = db.query(models.Job).filter(models.Job.status == "processing").all()
     reclaimed = 0
     for job in stale_jobs:
         last_ping = job.last_heartbeat_at or job.started_at or job.updated_at
@@ -140,7 +157,6 @@ def _maybe_trigger_batch_matching(
     batch_id: Optional[str],
     background_tasks: BackgroundTasks,
 ) -> bool:
-    """Chỉ kích hoạt matching.py nền khi batch đã chốt và mọi job trong batch đều đã done."""
     if not batch_id:
         return False
     batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
@@ -164,33 +180,259 @@ def _maybe_trigger_batch_matching(
 
 
 # =====================================================================
+# 0. XÁC THỰC JWT, QUẢN LÝ NGƯỜI DÙNG, AUDIT LOGS & ẢNH CROP BẢO MẬT
+# =====================================================================
+
+@app.post("/api/v1/auth/login", tags=["Auth & Users"])
+def login(req: schemas.LoginRequest, request: Request, db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.username == req.username.strip()).first()
+    if not user or not verify_password(req.password, user.password_hash):
+        log_audit(db, action="LOGIN_FAILED", username_fallback=req.username.strip(), request=request)
+        db.commit()
+        raise HTTPException(status_code=401, detail="Sai tên đăng nhập hoặc mật khẩu")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Tài khoản đã bị khóa")
+
+    token = create_access_token(user)
+    log_audit(db, action="LOGIN_SUCCESS", user=user, request=request)
+    db.commit()
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "full_name": user.full_name,
+            "role": user.role,
+        },
+    }
+
+
+@app.get("/api/v1/auth/me", tags=["Auth & Users"])
+def get_me(current_user: models.User = Depends(get_current_user)):
+    return {
+        "id": current_user.id,
+        "username": current_user.username,
+        "full_name": current_user.full_name,
+        "role": current_user.role,
+        "is_active": current_user.is_active,
+    }
+
+
+@app.get("/api/v1/users", tags=["Auth & Users"])
+def list_users(
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    users = db.query(models.User).order_by(models.User.id.asc()).all()
+    return {
+        "status": "success",
+        "total": len(users),
+        "data": [
+            {
+                "id": u.id,
+                "username": u.username,
+                "full_name": u.full_name,
+                "role": u.role,
+                "is_active": u.is_active,
+                "created_at": to_vn_iso(u.created_at),
+            }
+            for u in users
+        ],
+    }
+
+
+@app.post("/api/v1/users", tags=["Auth & Users"])
+def create_user(
+    req: schemas.UserCreate,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    uname = req.username.strip()
+    if db.query(models.User).filter(models.User.username == uname).first():
+        raise HTTPException(status_code=409, detail=f"Tài khoản '{uname}' đã tồn tại")
+    new_user = models.User(
+        username=uname,
+        password_hash=hash_password(req.password),
+        full_name=_clean_optional_str(req.full_name) or uname,
+        role=req.role,
+        is_active=True,
+    )
+    db.add(new_user)
+    db.flush()
+    log_audit(
+        db,
+        action="CREATE_USER",
+        user=current_user,
+        target_type="user",
+        target_id=str(new_user.id),
+        detail={"username": new_user.username, "role": new_user.role},
+        request=request,
+    )
+    db.commit()
+    return {"status": "success", "id": new_user.id, "username": new_user.username, "role": new_user.role}
+
+
+@app.patch("/api/v1/users/{user_id}", tags=["Auth & Users"])
+def update_user(
+    user_id: int,
+    req: schemas.UserUpdate,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.query(models.User).filter(models.User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
+
+    changes = {}
+    if req.full_name is not None:
+        target.full_name = req.full_name.strip()
+        changes["full_name"] = target.full_name
+    if req.role is not None:
+        target.role = req.role
+        changes["role"] = target.role
+    if req.is_active is not None:
+        target.is_active = req.is_active
+        changes["is_active"] = target.is_active
+    if req.password:
+        target.password_hash = hash_password(req.password)
+        changes["password_changed"] = True
+
+    log_audit(
+        db,
+        action="UPDATE_USER",
+        user=current_user,
+        target_type="user",
+        target_id=str(target.id),
+        detail=changes,
+        request=request,
+    )
+    db.commit()
+    return {"status": "success", "id": target.id, "role": target.role, "is_active": target.is_active}
+
+
+@app.get("/api/v1/audit-logs", tags=["Auth & Users"])
+def list_audit_logs(
+    action: Optional[str] = Query(None),
+    username: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    q = db.query(models.AuditLog)
+    if action:
+        q = q.filter(models.AuditLog.action == action.strip())
+    if username:
+        q = q.filter(models.AuditLog.username == username.strip())
+    total = q.count()
+    logs = q.order_by(models.AuditLog.id.desc()).offset(offset).limit(limit).all()
+    return {
+        "status": "success",
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "data": [
+            {
+                "id": l.id,
+                "user_id": l.user_id,
+                "username": l.username,
+                "action": l.action,
+                "target_type": l.target_type,
+                "target_id": l.target_id,
+                "detail": l.detail,
+                "ip_address": l.ip_address,
+                "created_at": to_vn_iso(l.created_at),
+            }
+            for l in logs
+        ],
+    }
+
+
+@app.get("/api/v1/crops/{filename:path}", tags=["Protected Media"])
+def get_protected_crop(
+    filename: str,
+    current_user: models.User = Depends(get_current_user_for_media),
+):
+    base_dir = CROPS_DIR.resolve()
+    target_path = (base_dir / Path(filename).name).resolve()
+    if not str(target_path).startswith(str(base_dir)) or not target_path.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh crop")
+    return FileResponse(path=str(target_path), media_type="image/jpeg")
+
+
+# =====================================================================
 # 1. QUẢN LÝ CAMERA & BATCH (CHO FRONTEND)
 # =====================================================================
 
 @app.get("/api/v1/cameras", tags=["Cameras"])
-def list_cameras(db: Session = Depends(get_db)):
+def list_cameras(
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     cams = db.query(models.Camera).all()
     return {"status": "success", "total": len(cams), "max_cameras": MAX_CAMERAS, "data": cams}
 
 
 @app.post("/api/v1/cameras", tags=["Cameras"])
-def create_camera(cam: schemas.CameraCreate, db: Session = Depends(get_db)):
+def create_camera(
+    cam: schemas.CameraCreate,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     if db.query(models.Camera).filter(models.Camera.cam_id == cam.cam_id).first():
         raise HTTPException(status_code=409, detail=f"Camera {cam.cam_id} đã tồn tại")
-    current_count = db.query(models.Camera).count()
-    if current_count >= MAX_CAMERAS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Hệ thống chỉ cho phép tối đa {MAX_CAMERAS} camera.",
-        )
+    if db.query(models.Camera).count() >= MAX_CAMERAS:
+        raise HTTPException(status_code=400, detail=f"Hệ thống chỉ cho phép tối đa {MAX_CAMERAS} camera.")
     new_cam = models.Camera(**cam.model_dump())
     db.add(new_cam)
+    log_audit(db, action="CREATE_CAMERA", user=current_user, target_type="camera", target_id=cam.cam_id, request=request)
     db.commit()
     return {"status": "success", "camera": cam}
 
 
+@app.get("/api/v1/batches", tags=["Batches & Jobs"])
+def list_batches(
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    reclaim_stale_jobs(db)
+    db.commit()
+    q = db.query(models.Batch)
+    total = q.count()
+    batches = q.order_by(models.Batch.created_at.desc()).offset(offset).limit(limit).all()
+    data = []
+    for b in batches:
+        jobs = db.query(models.Job).filter(models.Job.batch_id == b.batch_id).all()
+        data.append(
+            {
+                "batch_id": b.batch_id,
+                "name": b.name,
+                "total_jobs": b.total_jobs,
+                "uploaded_jobs": len(jobs),
+                "done_jobs": sum(1 for j in jobs if j.status == "done"),
+                "failed_jobs": sum(1 for j in jobs if j.status == "failed"),
+                "is_sealed": b.is_sealed,
+                "match_status": b.match_status,
+                "match_summary": b.match_summary,
+                "created_at": to_vn_iso(b.created_at),
+            }
+        )
+    return {"status": "success", "total": total, "limit": limit, "offset": offset, "data": data}
+
+
 @app.post("/api/v1/batches", tags=["Batches & Jobs"])
-def create_batch(req: schemas.BatchCreate, db: Session = Depends(get_db)):
+def create_batch(
+    req: schemas.BatchCreate,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     batch_id = _clean_optional_str(req.batch_id) or f"batch_{uuid.uuid4().hex[:8]}"
     if db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first():
         raise HTTPException(status_code=409, detail=f"Batch {batch_id} đã tồn tại")
@@ -202,6 +444,15 @@ def create_batch(req: schemas.BatchCreate, db: Session = Depends(get_db)):
         match_status="waiting",
     )
     db.add(batch)
+    log_audit(
+        db,
+        action="CREATE_BATCH",
+        user=current_user,
+        target_type="batch",
+        target_id=batch_id,
+        detail={"name": batch.name, "total_jobs": batch.total_jobs},
+        request=request,
+    )
     db.commit()
     return {
         "status": "success",
@@ -215,15 +466,17 @@ def create_batch(req: schemas.BatchCreate, db: Session = Depends(get_db)):
 def seal_batch(
     batch_id: str,
     background_tasks: BackgroundTasks,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Frontend gọi sau khi đã upload xong hết các clip của đợt để chốt số lượng và chạy ghép nếu đã đủ."""
     batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Không tìm thấy batch")
     actual_jobs = db.query(models.Job).filter(models.Job.batch_id == batch_id).count()
     batch.total_jobs = actual_jobs
     batch.is_sealed = True
+    log_audit(db, action="SEAL_BATCH", user=current_user, target_type="batch", target_id=batch_id, request=request)
     db.commit()
     triggered = _maybe_trigger_batch_matching(db, batch_id, background_tasks)
     return {
@@ -238,20 +491,26 @@ def seal_batch(
 def trigger_batch_match_manually(
     batch_id: str,
     background_tasks: BackgroundTasks,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Cho phép bấm chạy ghép tay (VD: khi 1 cam trong đợt bị failed hẳn và vẫn muốn ghép các cam còn lại)."""
     batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Không tìm thấy batch")
     batch.match_status = "matching"
+    log_audit(db, action="MANUAL_MATCH_BATCH", user=current_user, target_type="batch", target_id=batch_id, request=request)
     db.commit()
     background_tasks.add_task(run_batch_matching_background, batch_id)
     return {"status": "success", "batch_id": batch_id, "match_status": "matching"}
 
 
 @app.get("/api/v1/batches/{batch_id}", tags=["Batches & Jobs"])
-def get_batch_status(batch_id: str, db: Session = Depends(get_db)):
+def get_batch_status(
+    batch_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     reclaim_stale_jobs(db)
     db.commit()
     batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
@@ -289,18 +548,24 @@ def get_batch_status(batch_id: str, db: Session = Depends(get_db)):
 
 
 # =====================================================================
-# 2. UPLOAD VIDEO TỪ WEB (STREAM CHỐNG TRÀN RAM) & TRẠNG THÁI WORKER
+# 2. UPLOAD VIDEO (.mp4 <= 2,5 GB) & TRẠNG THÁI WORKER
 # =====================================================================
 
 @app.post("/api/v1/jobs/upload", tags=["Batches & Jobs"])
 async def upload_video_job(
-    video_file: UploadFile = File(..., description="File video mp4 (~10 phút, tối đa MAX_UPLOAD_MB)"),
+    request: Request,
+    video_file: UploadFile = File(..., description="Chỉ nhận file .mp4 (tối đa 2560 MB)"),
     camera_id: str = Form(..., description="Mã camera (VD: CAM_01)"),
-    start_time: str = Form(..., description="Giờ bắt đầu quay chuẩn ISO +07:00 (VD: 2026-11-27T08:30:00+07:00)"),
-    batch_id: Optional[str] = Form(None, description="Mã đợt quay (bỏ trống sẽ tự tạo batch 1 video)"),
-    video_id: Optional[str] = Form(None, description="Mã video tùy chọn"),
+    start_time: str = Form(..., description="Giờ bắt đầu quay chuẩn ISO +07:00"),
+    batch_id: Optional[str] = Form(None),
+    video_id: Optional[str] = Form(None),
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    ext = Path(video_file.filename or "").suffix.lower()
+    if ext != ".mp4":
+        raise HTTPException(status_code=400, detail="Hệ thống chỉ chấp nhận định dạng video .mp4")
+
     reclaim_stale_jobs(db)
     pending_count = (
         db.query(models.Job)
@@ -319,7 +584,6 @@ async def upload_video_job(
             raise HTTPException(status_code=400, detail=f"Đã đạt giới hạn tối đa {MAX_CAMERAS} camera.")
         ensure_camera_exists(db, cam_id_clean)
 
-    # Tạo hoặc kiểm tra batch
     batch_id_clean = _clean_optional_str(batch_id)
     if batch_id_clean:
         batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id_clean).first()
@@ -347,10 +611,8 @@ async def upload_video_job(
 
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     vid_id = _clean_optional_str(video_id) or f"vid_{cam_id_clean}_{uuid.uuid4().hex[:6]}"
-    ext = Path(video_file.filename or "video.mp4").suffix.lower() or ".mp4"
-    save_path = UPLOADS_DIR / f"{job_id}{ext}"
+    save_path = UPLOADS_DIR / f"{job_id}.mp4"
 
-    # Stream ghi từng khối 1MB để không làm tràn RAM VPS
     max_bytes = MAX_UPLOAD_MB * 1024 * 1024
     total_written = 0
     try:
@@ -374,6 +636,7 @@ async def upload_video_job(
         save_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Lỗi lưu file video: {e}")
 
+    size_mb = round(total_written / (1024 * 1024), 2)
     job = models.Job(
         job_id=job_id,
         batch_id=batch_id_clean,
@@ -384,6 +647,15 @@ async def upload_video_job(
         status="pending",
     )
     db.add(job)
+    log_audit(
+        db,
+        action="UPLOAD_VIDEO",
+        user=current_user,
+        target_type="job",
+        target_id=job_id,
+        detail={"batch_id": batch_id_clean, "camera_id": cam_id_clean, "size_mb": size_mb},
+        request=request,
+    )
     db.commit()
 
     return {
@@ -394,12 +666,16 @@ async def upload_video_job(
         "camera_id": job.camera_id,
         "start_time": job.start_time,
         "job_status": job.status,
-        "size_mb": round(total_written / (1024 * 1024), 2),
+        "size_mb": size_mb,
     }
 
 
 @app.get("/api/v1/jobs/{job_id}", tags=["Batches & Jobs"])
-def get_job_status(job_id: str, db: Session = Depends(get_db)):
+def get_job_status(
+    job_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     reclaim_stale_jobs(db)
     db.commit()
     job = db.query(models.Job).filter(models.Job.job_id == job_id).first()
@@ -420,8 +696,10 @@ def get_job_status(job_id: str, db: Session = Depends(get_db)):
 
 
 @app.get("/api/v1/worker/status", tags=["Worker Queue"])
-def get_worker_status(db: Session = Depends(get_db)):
-    """Frontend gọi để biết máy AI của Khiêm đang Online hay Offline."""
+def get_worker_status(
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     now = now_vn_naive()
     cutoff = now - timedelta(seconds=HEARTBEAT_OFFLINE_SEC)
     workers = db.query(models.WorkerHeartbeat).all()
@@ -439,23 +717,20 @@ def get_worker_status(db: Session = Depends(get_db)):
             }
         )
 
-    any_online = any(w["online"] for w in active_workers)
     return {
-        "online": any_online,
+        "online": any(w["online"] for w in active_workers),
         "offline_threshold_sec": HEARTBEAT_OFFLINE_SEC,
         "workers": active_workers,
     }
 
 
 # =====================================================================
-# 3. BỘ 5 API HÀNG CHỜ CHO WORKER.PY CỦA KHIÊM (ĐỀU CÓ X-API-Key)
+# 3. BỘ 5 API HÀNG CHỜ CHO WORKER.PY (GIỮ NGUYÊN 100% X-API-Key)
 # =====================================================================
 
 @app.post("/api/v1/jobs/next", tags=["Worker Queue"], dependencies=[Depends(verify_worker_key)])
 def claim_next_job(req: schemas.JobNextRequest, db: Session = Depends(get_db)):
-    """Lấy 1 job pending cũ nhất, gắn worker_id và chuyển sang processing. Hết việc trả 204."""
     reclaim_stale_jobs(db)
-
     job = (
         db.query(models.Job)
         .filter(models.Job.status == "pending")
@@ -554,13 +829,13 @@ def fail_job(job_id: str, req: schemas.JobFailRequest, db: Session = Depends(get
 @app.post("/api/v1/ingest-file", tags=["AI Integration"], dependencies=[Depends(verify_worker_key)])
 async def ingest_ai_json_file(
     background_tasks: BackgroundTasks,
-    json_file: UploadFile = File(..., description="File JSON v1.0 xuất từ AI Engine"),
-    crops_zip: Optional[UploadFile] = File(None, description="File _crops.zip đi kèm"),
-    job_id: Optional[str] = Form(None, description="Bắt buộc truyền khi gọi từ worker.py"),
-    worker_id: Optional[str] = Form(None, description="Bắt buộc truyền kèm job_id"),
-    batch_id: Optional[str] = Form(None, description="Dùng khi nạp tay không qua job_id"),
-    cam_id_override: Optional[str] = Form(None, description="Ghi đè mã camera (nếu cần)"),
-    skip_stationary: bool = Form(True, description="Bỏ qua xe đứng yên (is_moving=false)"),
+    json_file: UploadFile = File(...),
+    crops_zip: Optional[UploadFile] = File(None),
+    job_id: Optional[str] = Form(None),
+    worker_id: Optional[str] = Form(None),
+    batch_id: Optional[str] = Form(None),
+    cam_id_override: Optional[str] = Form(None),
+    skip_stationary: bool = Form(True),
     db: Session = Depends(get_db),
 ):
     job: Optional[models.Job] = None
@@ -577,7 +852,6 @@ async def ingest_ai_json_file(
         if not job:
             raise HTTPException(status_code=404, detail="Không tìm thấy job_id")
 
-        # 1. Kiểm tra đã done trước -> trả 200 luôn, không nạp lại lần 2 (chống lỗi rớt mạng retry)
         if job.status == "done":
             return {
                 "status": "success",
@@ -587,7 +861,6 @@ async def ingest_ai_json_file(
                 "job_status": "done",
             }
 
-        # 2. Kiểm tra đúng quyền sở hữu processing của worker -> sai trả 409 Conflict
         if job.status != "processing" or job.worker_id != clean_worker_id:
             raise HTTPException(
                 status_code=409,
@@ -631,11 +904,9 @@ async def ingest_ai_json_file(
 
         db.commit()
 
-        # Xóa video gốc tạm trên VPS sau khi đã commit DB thành công
         if video_to_delete and video_to_delete.exists():
             video_to_delete.unlink(missing_ok=True)
 
-        # Kiểm tra nếu toàn bộ job trong batch đã done thì chạy nền g310/matching.py
         matching_triggered = _maybe_trigger_batch_matching(db, effective_batch_id, background_tasks)
 
         return {
@@ -655,20 +926,42 @@ async def ingest_ai_json_file(
 
 
 # =====================================================================
-# 4. API DUYỆT ỨNG VIÊN CHƯA CHẮC (HUMAN-IN-THE-LOOP)
+# 4. API DUYỆT ỨNG VIÊN CHƯA CHẮC (HUMAN-IN-THE-LOOP + AUDIT LOGS)
 # =====================================================================
 
 @app.get("/api/v1/batches/{batch_id}/candidates", tags=["Matching Review"])
 def list_match_candidates(
     batch_id: str,
     status: Optional[str] = Query("pending", description="pending | same | different | all"),
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     q = db.query(models.MatchCandidate).filter(models.MatchCandidate.batch_id == batch_id)
     if status and status != "all":
         q = q.filter(models.MatchCandidate.status == status)
     items = q.order_by(models.MatchCandidate.score.desc()).all()
-    return {"status": "success", "total": len(items), "data": items}
+
+    data = [
+        {
+            "id": c.id,
+            "batch_id": c.batch_id,
+            "tracklet_a": c.tracklet_a,
+            "tracklet_b": c.tracklet_b,
+            "camera_a": c.camera_a,
+            "camera_b": c.camera_b,
+            "crop_a": _to_crop_url(c.crop_a),
+            "crop_b": _to_crop_url(c.crop_b),
+            "score": c.score,
+            "gap_s": c.gap_s,
+            "kind": c.kind,
+            "global_id_a": c.global_id_a,
+            "global_id_b": c.global_id_b,
+            "status": c.status,
+            "updated_at": to_vn_iso(c.updated_at),
+        }
+        for c in items
+    ]
+    return {"status": "success", "total": len(data), "data": data}
 
 
 @app.post("/api/v1/candidates/{candidate_id}/decide", tags=["Matching Review"])
@@ -676,9 +969,10 @@ def decide_candidate(
     candidate_id: int,
     req: schemas.CandidateDecisionRequest,
     background_tasks: BackgroundTasks,
+    request: Request,
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Người dùng xác nhận 1 cặp ứng viên là same hoặc different -> tự chạy ghép lại batch nền."""
     cand = db.query(models.MatchCandidate).filter(models.MatchCandidate.id == candidate_id).first()
     if not cand:
         raise HTTPException(status_code=404, detail="Không tìm thấy cặp ứng viên")
@@ -687,6 +981,21 @@ def decide_candidate(
     batch = db.query(models.Batch).filter(models.Batch.batch_id == cand.batch_id).first()
     if batch:
         batch.match_status = "matching"
+
+    log_audit(
+        db,
+        action="MERGE_CANDIDATE" if req.decision == "same" else "REJECT_CANDIDATE",
+        user=current_user,
+        target_type="match_candidate",
+        target_id=str(cand.id),
+        detail={
+            "batch_id": cand.batch_id,
+            "tracklet_a": cand.tracklet_a,
+            "tracklet_b": cand.tracklet_b,
+            "decision": req.decision,
+        },
+        request=request,
+    )
     db.commit()
 
     background_tasks.add_task(run_batch_matching_background, cand.batch_id)
@@ -700,20 +1009,23 @@ def decide_candidate(
 
 
 # =====================================================================
-# 5. API TRA CỨU LỘ TRÌNH QUA ĐA CAMERA (SEARCH API)
+# 5. API TRA CỨU LỘ TRÌNH QUA ĐA CAMERA (SEARCH API + AUDIT LOGS)
 # =====================================================================
 
 @app.get("/api/v1/events/search", tags=["Search"])
 def search_events(
+    request: Request,
     plate_text: Optional[str] = Query(None, description="Tìm theo biển số"),
     cam_id: Optional[str] = Query(None, description="Lọc theo mã camera"),
     global_id: Optional[str] = Query(None, description="Lọc theo ID chung qua nhiều camera"),
-    batch_id: Optional[str] = Query(None, description="Lọc theo đợt quay (batch_id)"),
-    vehicle_type: Optional[str] = Query(None, description="Lọc loại xe (car, motorcycle, truck...)"),
-    start_time: Optional[datetime] = Query(None, description="Thời gian bắt đầu (YYYY-MM-DDTHH:MM:SS)"),
-    end_time: Optional[datetime] = Query(None, description="Thời gian kết thúc (YYYY-MM-DDTHH:MM:SS)"),
+    batch_id: Optional[str] = Query(None, description="Lọc theo đợt quay"),
+    vehicle_type: Optional[str] = Query(None, description="Lọc loại xe"),
+    color: Optional[str] = Query(None, description="Lọc màu xe"),
+    start_time: Optional[datetime] = Query(None),
+    end_time: Optional[datetime] = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     try:
@@ -733,18 +1045,38 @@ def search_events(
             query = query.filter(models.Event.batch_id == batch_id.strip())
         if vehicle_type:
             query = query.filter(models.Vehicle.vehicle_type == vehicle_type.strip())
+        if color:
+            query = query.filter(models.Vehicle.color.ilike(f"%{color.strip()}%"))
         if start_time:
             query = query.filter(models.Event.timestamp >= start_time)
         if end_time:
             query = query.filter(models.Event.timestamp <= end_time)
 
         total = query.count()
-        results = (
-            query.order_by(models.Event.timestamp.asc())
-            .offset(offset)
-            .limit(limit)
-            .all()
-        )
+        results = query.order_by(models.Event.timestamp.asc()).offset(offset).limit(limit).all()
+
+        filters = {
+            k: v
+            for k, v in {
+                "plate_text": plate_text,
+                "cam_id": cam_id,
+                "global_id": global_id,
+                "batch_id": batch_id,
+                "vehicle_type": vehicle_type,
+                "color": color,
+            }.items()
+            if v
+        }
+        if filters:
+            log_audit(
+                db,
+                action="SEARCH_EVENTS",
+                user=current_user,
+                target_type="event",
+                detail={"filters": filters, "total_matched": total},
+                request=request,
+            )
+            db.commit()
 
         data = [
             {
@@ -765,7 +1097,7 @@ def search_events(
                 "entry_edge": event.entry_edge,
                 "exit_edge": event.exit_edge,
                 "confidence_score": event.confidence_score,
-                "image_path": event.image_path,
+                "image_path": _to_crop_url(event.image_path),
             }
             for event, vehicle, camera in results
         ]
@@ -776,10 +1108,10 @@ def search_events(
 
 
 # =====================================================================
-# 6. LEGACY APIs (GIỮ LẠI ĐỂ TEST RỜI TỪNG EVENT / FEATURE)
+# 6. LEGACY APIs (KHÓA QUYỀN ADMIN)
 # =====================================================================
 
-@app.post("/api/v1/events", tags=["Legacy Ingestion"])
+@app.post("/api/v1/events", tags=["Legacy Ingestion"], dependencies=[Depends(require_admin)])
 def create_event(event: schemas.EventData, db: Session = Depends(get_db)):
     try:
         ensure_camera_exists(db, event.cam_id)
@@ -802,7 +1134,7 @@ def create_event(event: schemas.EventData, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/api/v1/features", tags=["Legacy Ingestion"])
+@app.post("/api/v1/features", tags=["Legacy Ingestion"], dependencies=[Depends(require_admin)])
 def receive_feature(
     data: schemas.FeatureData,
     threshold: float = Query(0.55, ge=0.0, le=1.0),
