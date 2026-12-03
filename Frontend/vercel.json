@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "http://32.237.45.47/api/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "http://32.237.45.47/health"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}

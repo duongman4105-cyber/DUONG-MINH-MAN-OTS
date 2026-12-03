@@ -79,13 +79,39 @@ Dự án đang trong giai đoạn xây dựng và hoàn thiện. Các tính năn
 
 ## Hướng dẫn phát triển
 
-Hiện tại repository mới tập trung vào việc mô tả phạm vi và yêu cầu của sản phẩm. Khi mã nguồn ứng dụng được bổ sung, phần này sẽ bao gồm:
+### Chạy Backend
 
-- Yêu cầu môi trường và phiên bản runtime.
-- Cách cài đặt dependencies.
-- Cách cấu hình biến môi trường và cơ sở dữ liệu.
-- Lệnh chạy ứng dụng ở môi trường phát triển.
-- Lệnh kiểm thử và đóng gói sản phẩm.
+Trong thư mục `Backend`, cài các gói trong `requirements.txt`, cấu hình `Backend/App/.env` theo `.env.example`, sau đó chạy API:
+
+```powershell
+cd Backend\App
+..\venv\Scripts\Activate.ps1
+uvicorn main:app --reload
+```
+
+### Chạy Frontend
+
+Frontend sử dụng React và Vite. Mở terminal thứ hai:
+
+```powershell
+cd Frontend
+npm install
+npm run dev
+```
+
+Mặc định giao diện gọi API tại `http://localhost:8000`. Có thể cấu hình URL khác bằng biến `VITE_API_URL` trong `Frontend/.env.local`, ví dụ:
+
+```env
+VITE_API_URL=http://127.0.0.1:8000
+```
+
+Vite chạy tại cổng `5173`; `CORS_ORIGINS` trong `Backend/App/.env` cần cho phép `http://localhost:5173` và `http://127.0.0.1:5173` (mẫu có sẵn trong `Backend/App/.env.example`). Nếu sửa `.env`, khởi động lại Backend để cấu hình có hiệu lực.
+
+Đăng nhập bằng tài khoản đã cấu hình ở Backend. Các thao tác tải video, tạo đợt video và thêm camera yêu cầu quyền admin.
+
+### Deploy Frontend lên Vercel
+
+Chọn `Frontend` làm Root Directory; Vercel dùng `npm run build` và thư mục output `dist`. `Frontend/vercel.json` chuyển `/api/*` và `/health` sang VPS, đồng thời fallback các route giao diện về `index.html`. Khi dùng rewrite này, không đặt `VITE_API_URL` trên Vercel để trình duyệt gọi API cùng origin. VPS hiện dùng HTTP nên chỉ nên dùng để thử nghiệm; triển khai thật cần HTTPS. Upload video lớn không phù hợp proxy qua Vercel do giới hạn request body, nên cần API HTTPS riêng cho luồng tải video.
 
 ## Phạm vi và giới hạn
 
