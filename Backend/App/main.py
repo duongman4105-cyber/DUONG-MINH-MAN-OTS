@@ -286,6 +286,12 @@ def update_user(
     if not target:
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
 
+    if target.id == current_user.id:
+        if req.is_active is False:
+            raise HTTPException(status_code=400, detail="Không thể tự khóa tài khoản đang đăng nhập")
+        if req.role is not None and req.role != "admin":
+            raise HTTPException(status_code=400, detail="Không thể tự hạ quyền tài khoản đang đăng nhập")
+
     changes = {}
     if req.full_name is not None:
         target.full_name = req.full_name.strip()
@@ -356,11 +362,18 @@ def get_protected_crop(
     filename: str,
     current_user: models.User = Depends(get_current_user_for_media),
 ):
-    base_dir = CROPS_DIR.resolve()
-    target_path = (base_dir / Path(filename).name).resolve()
-    if not str(target_path).startswith(str(base_dir)) or not target_path.is_file():
+    clean_name = Path(filename).name
+    if not clean_name:
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh crop")
-    return FileResponse(path=str(target_path), media_type="image/jpeg")
+
+    base_dir = CROPS_DIR.resolve()
+    target_path = (base_dir / clean_name).resolve()
+    if target_path.parent != base_dir or not target_path.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh crop")
+
+    ext = target_path.suffix.lower()
+    media_type = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+    return FileResponse(path=str(target_path), media_type=media_type)
 
 
 # =====================================================================
@@ -430,7 +443,7 @@ def list_batches(
 def create_batch(
     req: schemas.BatchCreate,
     request: Request,
-    current_user: models.User = Depends(require_admin),
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     batch_id = _clean_optional_str(req.batch_id) or f"batch_{uuid.uuid4().hex[:8]}"
@@ -467,7 +480,7 @@ def seal_batch(
     batch_id: str,
     background_tasks: BackgroundTasks,
     request: Request,
-    current_user: models.User = Depends(require_admin),
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
@@ -559,12 +572,19 @@ async def upload_video_job(
     start_time: str = Form(..., description="Giờ bắt đầu quay chuẩn ISO +07:00"),
     batch_id: Optional[str] = Form(None),
     video_id: Optional[str] = Form(None),
-    current_user: models.User = Depends(require_admin),
+    current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     ext = Path(video_file.filename or "").suffix.lower()
     if ext != ".mp4":
+        await video_file.close()
         raise HTTPException(status_code=400, detail="Hệ thống chỉ chấp nhận định dạng video .mp4")
+
+    cam_id_clean = camera_id.strip()
+    start_time_clean = start_time.strip()
+    if not cam_id_clean or not start_time_clean:
+        await video_file.close()
+        raise HTTPException(status_code=400, detail="Thiếu camera_id hoặc start_time")
 
     reclaim_stale_jobs(db)
     pending_count = (
@@ -573,14 +593,15 @@ async def upload_video_job(
         .count()
     )
     if pending_count >= MAX_PENDING_JOBS:
+        await video_file.close()
         raise HTTPException(
             status_code=429,
             detail=f"Hàng chờ đang đầy ({pending_count}/{MAX_PENDING_JOBS} clip). Vui lòng đợi AI xử lý bớt.",
         )
 
-    cam_id_clean = camera_id.strip()
     if not db.query(models.Camera).filter(models.Camera.cam_id == cam_id_clean).first():
         if db.query(models.Camera).count() >= MAX_CAMERAS:
+            await video_file.close()
             raise HTTPException(status_code=400, detail=f"Đã đạt giới hạn tối đa {MAX_CAMERAS} camera.")
         ensure_camera_exists(db, cam_id_clean)
 
@@ -630,11 +651,16 @@ async def upload_video_job(
                         detail=f"File vượt quá giới hạn {MAX_UPLOAD_MB} MB.",
                     )
                 out_f.write(chunk)
+        if total_written == 0:
+            save_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="File video rỗng (0 byte).")
     except HTTPException:
         raise
     except Exception as e:
         save_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Lỗi lưu file video: {e}")
+    finally:
+        await video_file.close()
 
     size_mb = round(total_written / (1024 * 1024), 2)
     job = models.Job(
@@ -642,7 +668,7 @@ async def upload_video_job(
         batch_id=batch_id_clean,
         video_id=vid_id,
         camera_id=cam_id_clean,
-        start_time=start_time.strip(),
+        start_time=start_time_clean,
         video_path=str(save_path),
         status="pending",
     )
@@ -1103,6 +1129,8 @@ def search_events(
         ]
 
         return {"status": "success", "total": total, "limit": limit, "offset": offset, "data": data}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi truy vấn lộ trình: {str(e)}")
 
