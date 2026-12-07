@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy import (
     Boolean,
     Column,
@@ -9,9 +11,14 @@ from sqlalchemy import (
     String,
     Text,
 )
-from sqlalchemy.sql import func
 
 from database import Base
+
+VN_TZ = timezone(timedelta(hours=7))
+
+
+def now_vn_naive() -> datetime:
+    return datetime.now(VN_TZ).replace(tzinfo=None)
 
 
 class Camera(Base):
@@ -32,8 +39,8 @@ class Batch(Base):
     match_status = Column(String(20), default="waiting", index=True)  # waiting | matching | done | failed
     match_summary = Column(JSON, nullable=True)
     match_error = Column(Text, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    created_at = Column(DateTime, default=now_vn_naive)
+    updated_at = Column(DateTime, default=now_vn_naive, onupdate=now_vn_naive)
 
 
 class Job(Base):
@@ -52,8 +59,8 @@ class Job(Base):
     error_log = Column(Text, nullable=True)
     started_at = Column(DateTime, nullable=True)
     last_heartbeat_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    created_at = Column(DateTime, default=now_vn_naive)
+    updated_at = Column(DateTime, default=now_vn_naive, onupdate=now_vn_naive)
 
 
 class WorkerHeartbeat(Base):
@@ -73,7 +80,7 @@ class Vehicle(Base):
     color_conf = Column(Float, nullable=True)
     vehicle_type = Column(String(50), nullable=True)
     type_conf = Column(Float, nullable=True)
-    first_detected = Column(DateTime, server_default=func.now())
+    first_detected = Column(DateTime, default=now_vn_naive)
 
 
 class Event(Base):
@@ -85,7 +92,7 @@ class Event(Base):
     cam_id = Column(String(64), ForeignKey("Cameras.cam_id"), index=True)
     vehicle_id = Column(String(120), ForeignKey("Vehicles.vehicle_id"), index=True)
     global_id = Column(String(120), nullable=True, index=True)
-    timestamp = Column(DateTime, index=True, server_default=func.now())  # t_start (giờ VN)
+    timestamp = Column(DateTime, index=True, default=now_vn_naive)  # t_start (giờ VN)
     t_end = Column(DateTime, nullable=True)
     entry_edge = Column(String(20), nullable=True)
     exit_edge = Column(String(20), nullable=True)
@@ -102,7 +109,7 @@ class FeatureVector(Base):
     cam_id = Column(String(64), ForeignKey("Cameras.cam_id"), index=True)
     vehicle_id = Column(String(120), ForeignKey("Vehicles.vehicle_id"), index=True)
     embedding_data = Column(JSON, nullable=False)
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime, default=now_vn_naive)
 
 
 class MatchCandidate(Base):
@@ -121,7 +128,7 @@ class MatchCandidate(Base):
     global_id_a = Column(String(120), nullable=True)
     global_id_b = Column(String(120), nullable=True)
     status = Column(String(20), default="pending", index=True)  # pending | same | different
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    updated_at = Column(DateTime, default=now_vn_naive, onupdate=now_vn_naive)
 
 
 class User(Base):
@@ -132,7 +139,7 @@ class User(Base):
     full_name = Column(String(120), nullable=True)
     role = Column(String(20), default="user", nullable=False)  # admin | user
     is_active = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime, default=now_vn_naive)
 
 
 class AuditLog(Base):
@@ -145,4 +152,4 @@ class AuditLog(Base):
     target_id = Column(String(120), nullable=True)
     detail = Column(JSON, nullable=True)
     ip_address = Column(String(64), nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), index=True)
+    created_at = Column(DateTime, default=now_vn_naive, index=True)

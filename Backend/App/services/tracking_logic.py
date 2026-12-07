@@ -1,21 +1,31 @@
 import io
 import json
 import math
+import threading
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from sqlalchemy.orm import Session
 
 import models
-from config import CROPS_DIR, MATCH_MAX_GAP_S, MATCH_THR_AUTO, MATCH_THR_CANDIDATE
+from config import (
+    CROPS_DIR,
+    MATCH_MAX_GAP_S,
+    MATCH_PLATE_ENABLED,
+    MATCH_THR_AUTO,
+    MATCH_THR_CANDIDATE,
+)
 from database import SessionLocal
 from services.matching import Matcher
 
 VN_TZ = timezone(timedelta(hours=7))
+MAX_CROPS_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+_batch_matching_locks: Dict[str, Any] = {}
+_batch_matching_locks_guard = threading.Lock()
 
 
 def now_vn() -> datetime:
@@ -27,13 +37,16 @@ def now_vn_naive() -> datetime:
     return datetime.now(VN_TZ).replace(tzinfo=None)
 
 
-def parse_vn_naive(ts_str: Optional[str]) -> datetime:
+def parse_vn_naive(ts_str: Optional[Union[str, datetime]]) -> datetime:
     """Chuyển chuỗi ISO (có +07:00 hoặc Z) về datetime naive theo giờ Việt Nam (+07:00)."""
     if not ts_str:
         return now_vn_naive()
     try:
-        cleaned = str(ts_str).strip().replace("Z", "+00:00")
-        dt = datetime.fromisoformat(cleaned)
+        if isinstance(ts_str, datetime):
+            dt = ts_str
+        else:
+            cleaned = str(ts_str).strip().replace("Z", "+00:00")
+            dt = datetime.fromisoformat(cleaned)
         if dt.tzinfo is not None:
             dt = dt.astimezone(VN_TZ).replace(tzinfo=None)
         return dt
@@ -164,6 +177,7 @@ def ingest_ai_v1_payload(
     batch_id: Optional[str] = None,
     job_id: Optional[str] = None,
     skip_stationary: bool = True,
+    crops_zip_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
     Chỉ nạp dữ liệu JSON v1.0 + giải nén _crops.zip vào MySQL (KHÔNG nối global_id ngay).
@@ -188,12 +202,43 @@ def ingest_ai_v1_payload(
 
     # Giải nén ảnh crop (trong zip đã có thư mục crops/, chỉ lấy basename để tránh crops/crops/)
     extracted_crops = 0
-    if zip_bytes:
-        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-            for member in zf.namelist():
-                if member.lower().endswith(".jpg") and not member.endswith("/"):
-                    filename = Path(member).name
-                    (CROPS_DIR / filename).write_bytes(zf.read(member))
+    if zip_bytes is not None and crops_zip_path is not None:
+        raise ValueError("Chỉ truyền zip_bytes hoặc crops_zip_path")
+    zip_source = crops_zip_path or (io.BytesIO(zip_bytes) if zip_bytes else None)
+    if zip_source is not None:
+        with zipfile.ZipFile(zip_source, "r") as zf:
+            crop_members = [
+                    member
+                    for member in zf.infolist()
+                    if not member.is_dir()
+                    and member.filename.lower().endswith((".jpg", ".png", ".webp"))
+            ]
+            total_uncompressed = sum(member.file_size for member in crop_members)
+            if total_uncompressed > MAX_CROPS_UNCOMPRESSED_BYTES:
+                    raise ValueError(
+                        "Tổng dung lượng crop giải nén vượt quá giới hạn 200 MB"
+                    )
+
+            extracted_bytes = 0
+            for member in crop_members:
+                    filename = Path(member.filename).name
+                    crop_path = CROPS_DIR / filename
+                    size_limit_exceeded = False
+                    with zf.open(member, "r") as source, crop_path.open("wb") as target:
+                        while True:
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            if extracted_bytes + len(chunk) > MAX_CROPS_UNCOMPRESSED_BYTES:
+                                size_limit_exceeded = True
+                                break
+                            target.write(chunk)
+                            extracted_bytes += len(chunk)
+                    if size_limit_exceeded:
+                        crop_path.unlink(missing_ok=True)
+                        raise ValueError(
+                            "Tổng dung lượng crop giải nén vượt quá giới hạn 200 MB"
+                        )
                     extracted_crops += 1
 
     tracklets = payload.get("tracklets", [])
@@ -388,6 +433,7 @@ def run_batch_matching(
         "thr_auto": MATCH_THR_AUTO,
         "thr_candidate": MATCH_THR_CANDIDATE,
         "max_gap_s": MATCH_MAX_GAP_S,
+        "plate": {"enabled": MATCH_PLATE_ENABLED},
     }
     if cfg_override:
         cfg.update(cfg_override)
@@ -439,15 +485,19 @@ def run_batch_matching(
 
 def run_batch_matching_background(batch_id: str) -> None:
     """Chạy nền bằng Session riêng (không dùng lại request session để tránh lỗi đóng kết nối)."""
-    db = SessionLocal()
-    try:
-        run_batch_matching(db, batch_id)
-    except Exception as e:
-        db.rollback()
-        batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
-        if batch:
-            batch.match_status = "failed"
-            batch.match_error = str(e)[:4000]
-            db.commit()
-    finally:
-        db.close()
+    with _batch_matching_locks_guard:
+        batch_lock = _batch_matching_locks.setdefault(batch_id, threading.Lock())
+
+    with batch_lock:
+        db = SessionLocal()
+        try:
+            run_batch_matching(db, batch_id)
+        except Exception as e:
+            db.rollback()
+            batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
+            if batch:
+                batch.match_status = "failed"
+                batch.match_error = str(e)[:4000]
+                db.commit()
+        finally:
+            db.close()

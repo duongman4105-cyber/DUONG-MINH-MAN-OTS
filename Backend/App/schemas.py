@@ -74,6 +74,33 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class ChangePasswordRequest(BaseModel):
+    old_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class OverviewStats(BaseModel):
+    total_cameras: int
+    total_batches: int
+    total_jobs: int
+    pending_jobs: int
+    processing_jobs: int
+    done_jobs: int
+    failed_jobs: int
+    total_events: int
+    pending_candidates: int
+
+
+class BatchDeleteResponse(BaseModel):
+    status: str
+    batch_id: str
+    deleted_jobs: int
+    deleted_events: int
+    deleted_candidates: int
+    deleted_feature_vectors: int
+    deleted_files: int
+
+
 class UserCreate(BaseModel):
     username: str = Field(..., min_length=3, max_length=64)
     password: str = Field(..., min_length=6, max_length=128)

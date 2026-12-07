@@ -1,7 +1,10 @@
 import json
+import logging
+import tempfile
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Optional
 
 from fastapi import (
@@ -15,10 +18,12 @@ from fastapi import (
     Query,
     Request,
     Response,
+    status,
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 import models
@@ -51,9 +56,13 @@ from services.tracking_logic import (
     ingest_ai_v1_payload,
     match_or_create_global_id,
     now_vn_naive,
+    parse_vn_naive,
     run_batch_matching_background,
     to_vn_iso,
 )
+
+logger = logging.getLogger(__name__)
+MAX_CROPS_ZIP_BYTES = 100 * 1024 * 1024
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -62,10 +71,30 @@ with SessionLocal() as _init_db:
 
 app = FastAPI(title="MTMCT Backend API", version="2.1.0")
 
+
+@app.on_event("startup")
+def recover_interrupted_batch_matches():
+    with SessionLocal() as db:
+        interrupted_batches = (
+            db.query(models.Batch)
+            .filter(models.Batch.match_status == "matching")
+            .all()
+        )
+        for interrupted_batch in interrupted_batches:
+            interrupted_batch.match_status = "failed"
+            interrupted_batch.match_error = "Ghép liên camera bị gián đoạn do Backend khởi động lại"
+            logger.warning(
+                "Reset interrupted batch matching after startup: batch_id=%s",
+                interrupted_batch.batch_id,
+            )
+        if interrupted_batches:
+            db.commit()
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=True,
+    allow_credentials=CORS_ORIGINS != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -99,6 +128,76 @@ def _to_crop_url(image_path: Optional[str]) -> Optional[str]:
     if not image_path:
         return None
     return f"/api/v1/crops/{Path(image_path).name}"
+
+
+def _crop_file_to_delete(image_path: Optional[str]) -> Optional[Path]:
+    if not image_path:
+        return None
+
+    crop_dir = CROPS_DIR.resolve()
+    normalized = image_path.replace("\\", "/")
+    raw_path = Path(normalized)
+    if raw_path.is_absolute():
+        candidate = raw_path.resolve()
+    else:
+        parts = PurePosixPath(normalized).parts
+        if (
+            not parts
+            or any(part in (".", "..") for part in parts)
+            or not (
+                len(parts) == 1
+                or parts[0:2] == ("static", "crops") and len(parts) == 3
+                or parts[0] == "crops" and len(parts) == 2
+            )
+        ):
+            return None
+        candidate = (crop_dir / parts[-1]).resolve()
+
+    try:
+        candidate.relative_to(crop_dir)
+    except ValueError:
+        return None
+    return candidate
+
+
+def _managed_file_to_delete(file_path: Optional[str], managed_dir: Path) -> Optional[Path]:
+    if not file_path:
+        return None
+    candidate = Path(file_path).resolve()
+    try:
+        candidate.relative_to(managed_dir.resolve())
+    except ValueError:
+        return None
+    return candidate
+
+
+def _save_crops_zip_to_temp(upload: UploadFile) -> Optional[Path]:
+    temp_path: Optional[Path] = None
+    total_written = 0
+    try:
+        with tempfile.NamedTemporaryFile(prefix="crops-", suffix=".zip", delete=False) as temp_file:
+            temp_path = Path(temp_file.name)
+            while True:
+                chunk = upload.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_written += len(chunk)
+                if total_written > MAX_CROPS_ZIP_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="File crops.zip vượt quá giới hạn 100 MB.",
+                    )
+                temp_file.write(chunk)
+    except Exception:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        raise
+
+    if total_written == 0:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        return None
+    return temp_path
 
 
 def _upsert_worker_heartbeat(
@@ -217,6 +316,31 @@ def get_me(current_user: models.User = Depends(get_current_user)):
         "role": current_user.role,
         "is_active": current_user.is_active,
     }
+
+
+@app.post("/api/v1/auth/change-password", tags=["Auth & Users"])
+def change_password(
+    req: schemas.ChangePasswordRequest,
+    request: Request,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(req.old_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không chính xác")
+    if req.old_password == req.new_password:
+        raise HTTPException(status_code=400, detail="Mật khẩu mới phải khác mật khẩu hiện tại")
+
+    current_user.password_hash = hash_password(req.new_password)
+    log_audit(
+        db,
+        action="CHANGE_PASSWORD",
+        user=current_user,
+        target_type="user",
+        target_id=current_user.id,
+        request=request,
+    )
+    db.commit()
+    return {"status": "success", "message": "Đổi mật khẩu thành công"}
 
 
 @app.get("/api/v1/users", tags=["Auth & Users"])
@@ -407,6 +531,34 @@ def create_camera(
     return {"status": "success", "camera": cam}
 
 
+@app.get(
+    "/api/v1/stats/overview",
+    tags=["Dashboard"],
+    response_model=schemas.OverviewStats,
+)
+def get_overview_stats(
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job_status_counts = {
+        job_status: db.query(models.Job).filter(models.Job.status == job_status).count()
+        for job_status in ("pending", "processing", "done", "failed")
+    }
+    return {
+        "total_cameras": db.query(models.Camera).count(),
+        "total_batches": db.query(models.Batch).count(),
+        "total_jobs": db.query(models.Job).count(),
+        "pending_jobs": job_status_counts["pending"],
+        "processing_jobs": job_status_counts["processing"],
+        "done_jobs": job_status_counts["done"],
+        "failed_jobs": job_status_counts["failed"],
+        "total_events": db.query(models.Event).count(),
+        "pending_candidates": db.query(models.MatchCandidate)
+        .filter(models.MatchCandidate.status == "pending")
+        .count(),
+    }
+
+
 @app.get("/api/v1/batches", tags=["Batches & Jobs"])
 def list_batches(
     limit: int = Query(30, ge=1, le=100),
@@ -419,17 +571,38 @@ def list_batches(
     q = db.query(models.Batch)
     total = q.count()
     batches = q.order_by(models.Batch.created_at.desc()).offset(offset).limit(limit).all()
+    job_stats = {}
+    if batches:
+        job_stats = {
+            batch_id: {
+                "uploaded_jobs": uploaded_jobs,
+                "done_jobs": done_jobs,
+                "failed_jobs": failed_jobs,
+            }
+            for batch_id, uploaded_jobs, done_jobs, failed_jobs in (
+                db.query(
+                    models.Job.batch_id,
+                    func.count(models.Job.job_id),
+                    func.sum(case((models.Job.status == "done", 1), else_=0)),
+                    func.sum(case((models.Job.status == "failed", 1), else_=0)),
+                )
+                .filter(models.Job.batch_id.in_([batch.batch_id for batch in batches]))
+                .group_by(models.Job.batch_id)
+                .all()
+            )
+        }
     data = []
     for b in batches:
-        jobs = db.query(models.Job).filter(models.Job.batch_id == b.batch_id).all()
+        stats = job_stats.get(
+            b.batch_id,
+            {"uploaded_jobs": 0, "done_jobs": 0, "failed_jobs": 0},
+        )
         data.append(
             {
                 "batch_id": b.batch_id,
                 "name": b.name,
                 "total_jobs": b.total_jobs,
-                "uploaded_jobs": len(jobs),
-                "done_jobs": sum(1 for j in jobs if j.status == "done"),
-                "failed_jobs": sum(1 for j in jobs if j.status == "failed"),
+                **stats,
                 "is_sealed": b.is_sealed,
                 "match_status": b.match_status,
                 "match_summary": b.match_summary,
@@ -560,12 +733,146 @@ def get_batch_status(
     }
 
 
+@app.delete(
+    "/api/v1/batches/{batch_id}",
+    tags=["Batches & Jobs"],
+    response_model=schemas.BatchDeleteResponse,
+)
+def delete_batch(
+    batch_id: str,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Không tìm thấy batch")
+
+    jobs = db.query(models.Job).filter(models.Job.batch_id == batch_id).all()
+    if batch.match_status == "matching" or any(job.status == "processing" for job in jobs):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Không thể xóa batch đang ghép hoặc còn job đang xử lý",
+        )
+
+    events = db.query(models.Event).filter(models.Event.batch_id == batch_id).all()
+    event_ids = [event.event_id for event in events]
+    crop_paths = {event.image_path for event in events if event.image_path}
+    video_paths = {job.video_path for job in jobs if job.video_path}
+    feature_vector_ids = [
+        row[0]
+        for row in db.query(models.FeatureVector.id)
+        .join(
+            models.Event,
+            (models.FeatureVector.vehicle_id == models.Event.vehicle_id)
+            & (models.FeatureVector.cam_id == models.Event.cam_id),
+        )
+        .filter(models.Event.batch_id == batch_id)
+        .filter(
+            ~db.query(models.Event.event_id)
+            .filter(
+                models.Event.vehicle_id == models.FeatureVector.vehicle_id,
+                models.Event.cam_id == models.FeatureVector.cam_id,
+                or_(
+                    models.Event.batch_id != batch_id,
+                    models.Event.batch_id.is_(None),
+                ),
+            )
+            .correlate(models.FeatureVector)
+            .exists()
+        )
+        .all()
+    ]
+    candidate_count = (
+        db.query(models.MatchCandidate)
+        .filter(models.MatchCandidate.batch_id == batch_id)
+        .count()
+    )
+
+    if candidate_count:
+        db.query(models.MatchCandidate).filter(
+            models.MatchCandidate.batch_id == batch_id
+        ).delete(synchronize_session=False)
+    if feature_vector_ids:
+        db.query(models.FeatureVector).filter(
+            models.FeatureVector.id.in_(feature_vector_ids)
+        ).delete(synchronize_session=False)
+    if event_ids:
+        db.query(models.Event).filter(
+            models.Event.event_id.in_(event_ids)
+        ).delete(synchronize_session=False)
+    if jobs:
+        db.query(models.Job).filter(models.Job.batch_id == batch_id).delete(
+            synchronize_session=False
+        )
+
+    db.delete(batch)
+    log_audit(
+        db,
+        action="DELETE_BATCH",
+        user=current_user,
+        target_type="batch",
+        target_id=batch_id,
+        detail={
+            "deleted_jobs": len(jobs),
+            "deleted_events": len(events),
+            "deleted_candidates": candidate_count,
+            "deleted_feature_vectors": len(feature_vector_ids),
+        },
+        request=request,
+    )
+    db.commit()
+
+    files_to_delete = set()
+    for image_path in crop_paths:
+        if not db.query(models.Event.event_id).filter(
+            models.Event.image_path == image_path
+        ).first():
+            path = _crop_file_to_delete(image_path)
+            if path is not None:
+                files_to_delete.add(path)
+    for video_path in video_paths:
+        if not db.query(models.Job.job_id).filter(
+            models.Job.video_path == video_path
+        ).first():
+            path = _managed_file_to_delete(video_path, UPLOADS_DIR)
+            if path is not None:
+                files_to_delete.add(path)
+
+    deleted_files = 0
+    cleanup_failed = False
+    for path in files_to_delete:
+        try:
+            if path.is_file():
+                path.unlink()
+                deleted_files += 1
+        except OSError:
+            cleanup_failed = True
+            logger.exception("Could not remove managed file while deleting batch %s", batch_id)
+
+    if cleanup_failed:
+        raise HTTPException(
+            status_code=500,
+            detail="Batch đã xóa nhưng không thể dọn một số tệp tạm; cần kiểm tra log máy chủ",
+        )
+
+    return {
+        "status": "success",
+        "batch_id": batch_id,
+        "deleted_jobs": len(jobs),
+        "deleted_events": len(events),
+        "deleted_candidates": candidate_count,
+        "deleted_feature_vectors": len(feature_vector_ids),
+        "deleted_files": deleted_files,
+    }
+
+
 # =====================================================================
 # 2. UPLOAD VIDEO (.mp4 <= 2,5 GB) & TRẠNG THÁI WORKER
 # =====================================================================
 
 @app.post("/api/v1/jobs/upload", tags=["Batches & Jobs"])
-async def upload_video_job(
+def upload_video_job(
     request: Request,
     video_file: UploadFile = File(..., description="Chỉ nhận file .mp4 (tối đa 2560 MB)"),
     camera_id: str = Form(..., description="Mã camera (VD: CAM_01)"),
@@ -577,13 +884,13 @@ async def upload_video_job(
 ):
     ext = Path(video_file.filename or "").suffix.lower()
     if ext != ".mp4":
-        await video_file.close()
+        video_file.file.close()
         raise HTTPException(status_code=400, detail="Hệ thống chỉ chấp nhận định dạng video .mp4")
 
     cam_id_clean = camera_id.strip()
     start_time_clean = start_time.strip()
     if not cam_id_clean or not start_time_clean:
-        await video_file.close()
+        video_file.file.close()
         raise HTTPException(status_code=400, detail="Thiếu camera_id hoặc start_time")
 
     reclaim_stale_jobs(db)
@@ -593,7 +900,7 @@ async def upload_video_job(
         .count()
     )
     if pending_count >= MAX_PENDING_JOBS:
-        await video_file.close()
+        video_file.file.close()
         raise HTTPException(
             status_code=429,
             detail=f"Hàng chờ đang đầy ({pending_count}/{MAX_PENDING_JOBS} clip). Vui lòng đợi AI xử lý bớt.",
@@ -601,7 +908,7 @@ async def upload_video_job(
 
     if not db.query(models.Camera).filter(models.Camera.cam_id == cam_id_clean).first():
         if db.query(models.Camera).count() >= MAX_CAMERAS:
-            await video_file.close()
+            video_file.file.close()
             raise HTTPException(status_code=400, detail=f"Đã đạt giới hạn tối đa {MAX_CAMERAS} camera.")
         ensure_camera_exists(db, cam_id_clean)
 
@@ -639,7 +946,7 @@ async def upload_video_job(
     try:
         with save_path.open("wb") as out_f:
             while True:
-                chunk = await video_file.read(1024 * 1024)
+                chunk = video_file.file.read(1024 * 1024)
                 if not chunk:
                     break
                 total_written += len(chunk)
@@ -660,7 +967,7 @@ async def upload_video_job(
         save_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Lỗi lưu file video: {e}")
     finally:
-        await video_file.close()
+        video_file.file.close()
 
     size_mb = round(total_written / (1024 * 1024), 2)
     job = models.Job(
@@ -853,7 +1160,7 @@ def fail_job(job_id: str, req: schemas.JobFailRequest, db: Session = Depends(get
 
 
 @app.post("/api/v1/ingest-file", tags=["AI Integration"], dependencies=[Depends(verify_worker_key)])
-async def ingest_ai_json_file(
+def ingest_ai_json_file(
     background_tasks: BackgroundTasks,
     json_file: UploadFile = File(...),
     crops_zip: Optional[UploadFile] = File(None),
@@ -899,18 +1206,22 @@ async def ingest_ai_json_file(
         effective_batch_id = job.batch_id
         effective_cam_override = effective_cam_override or job.camera_id
 
+    temp_zip_path: Optional[Path] = None
     try:
-        raw_bytes = await json_file.read()
+        raw_bytes = json_file.file.read()
         payload = json.loads(raw_bytes.decode("utf-8"))
     except Exception as e:
+        json_file.file.close()
+        if crops_zip is not None:
+            crops_zip.file.close()
         raise HTTPException(status_code=400, detail=f"File JSON không hợp lệ: {e}")
 
     try:
-        zip_bytes = await crops_zip.read() if crops_zip is not None else None
+        temp_zip_path = _save_crops_zip_to_temp(crops_zip) if crops_zip is not None else None
         ingest_stats = ingest_ai_v1_payload(
             db=db,
             payload=payload,
-            zip_bytes=zip_bytes,
+            crops_zip_path=temp_zip_path,
             cam_id_override=effective_cam_override,
             batch_id=effective_batch_id,
             job_id=job.job_id if job else None,
@@ -949,6 +1260,12 @@ async def ingest_ai_json_file(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Lỗi khi nạp dữ liệu AI: {str(e)}")
+    finally:
+        json_file.file.close()
+        if crops_zip is not None:
+            crops_zip.file.close()
+        if temp_zip_path is not None:
+            temp_zip_path.unlink(missing_ok=True)
 
 
 # =====================================================================
@@ -1074,9 +1391,9 @@ def search_events(
         if color:
             query = query.filter(models.Vehicle.color.ilike(f"%{color.strip()}%"))
         if start_time:
-            query = query.filter(models.Event.timestamp >= start_time)
+            query = query.filter(models.Event.timestamp >= parse_vn_naive(start_time))
         if end_time:
-            query = query.filter(models.Event.timestamp <= end_time)
+            query = query.filter(models.Event.timestamp <= parse_vn_naive(end_time))
 
         total = query.count()
         results = query.order_by(models.Event.timestamp.asc()).offset(offset).limit(limit).all()

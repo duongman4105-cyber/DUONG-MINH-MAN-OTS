@@ -20,7 +20,6 @@ DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "mysql+pymysql://root:password@127.0.0.1:3306/mtmct_db",
 )
-WORKER_API_KEY = os.getenv("WORKER_API_KEY", "dev-worker-key")
 
 def _required_env(name: str) -> str:
     value = os.getenv(name)
@@ -29,6 +28,7 @@ def _required_env(name: str) -> str:
     return value
 
 
+WORKER_API_KEY = _required_env("WORKER_API_KEY")
 JWT_SECRET_KEY = _required_env("JWT_SECRET_KEY")
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "480"))
@@ -37,6 +37,8 @@ DEFAULT_ADMIN_PASSWORD = _required_env("DEFAULT_ADMIN_PASSWORD")
 
 _raw_origins = os.getenv("CORS_ORIGINS", "*").strip()
 CORS_ORIGINS = ["*"] if _raw_origins == "*" else [o.strip() for o in _raw_origins.split(",") if o.strip()]
+
+MATCH_PLATE_ENABLED = os.getenv("MATCH_PLATE_ENABLED", "true").strip().lower() == "true"
 
 MAX_CAMERAS = int(os.getenv("MAX_CAMERAS", "10"))
 MAX_PENDING_JOBS = int(os.getenv("MAX_PENDING_JOBS", "10"))

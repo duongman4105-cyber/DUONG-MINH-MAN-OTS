@@ -3,7 +3,7 @@ from typing import Any, Dict, Optional
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -67,10 +67,9 @@ def get_current_user(
 
 def get_current_user_for_media(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    token: Optional[str] = Query(None, description="Token dự phòng cho thẻ <img>"),
     db: Session = Depends(get_db),
 ) -> models.User:
-    raw_token = credentials.credentials if credentials and credentials.credentials else token
+    raw_token = credentials.credentials if credentials and credentials.credentials else None
     if not raw_token:
         raise HTTPException(status_code=401, detail="Yêu cầu JWT để xem ảnh crop")
     return _decode_user_from_token(raw_token, db)
