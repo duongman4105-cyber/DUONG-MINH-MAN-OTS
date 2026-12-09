@@ -20,12 +20,63 @@ from config import (
     MATCH_THR_CANDIDATE,
 )
 from database import SessionLocal
-from services.matching import Matcher
+from services.matching import Matcher, load_tracklets
 
 VN_TZ = timezone(timedelta(hours=7))
 MAX_CROPS_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 _batch_matching_locks: Dict[str, Any] = {}
 _batch_matching_locks_guard = threading.Lock()
+
+
+def run_engine_matching(
+    json_paths: List[str],
+    config_dict: Dict[str, Any],
+    decisions_path: Optional[str],
+) -> Dict[str, Any]:
+    """Run matching over original engine JSON files and return the match-1.0 result."""
+    tracklets = load_tracklets(json_paths)
+    if decisions_path:
+        with open(decisions_path, encoding="utf-8") as decisions_file:
+            decisions = json.load(decisions_file)
+    else:
+        decisions = []
+    try:
+        result = Matcher(config_dict).run(tracklets, decisions=decisions)
+    except ValueError as error:
+        raise ValueError(f"Lỗi cấu hình hoặc vector Re-ID: {error}") from error
+    if result.get("schema") != "match-1.0":
+        raise ValueError("Kết quả Matcher không đúng schema match-1.0.")
+    return result
+
+
+def build_matching_config(
+    match_options: Optional[Dict[str, Any]],
+    views: Dict[str, str],
+    routes: List[Dict[str, Any]],
+    overlaps: List[List[str]],
+    declared_models: List[str],
+) -> Dict[str, Any]:
+    options = match_options or {}
+    reid_model = options.get("reid_model")
+    if not reid_model and declared_models:
+        reid_model = declared_models[0]
+    return {
+        "thr_auto": MATCH_THR_AUTO,
+        "thr_candidate": MATCH_THR_CANDIDATE,
+        "max_gap_s": MATCH_MAX_GAP_S,
+        "mode": options.get("mode", "single"),
+        "reid_model": reid_model,
+        "hybrid": Matcher().c["hybrid"],
+        "plate": {
+            "enabled": options.get("plate_enabled", MATCH_PLATE_ENABLED),
+        },
+        "views": views,
+        "links": {
+            "enabled": bool(routes or overlaps),
+            "routes": routes,
+            "allow_overlap": overlaps or False,
+        },
+    }
 
 
 def now_vn() -> datetime:
@@ -41,17 +92,14 @@ def parse_vn_naive(ts_str: Optional[Union[str, datetime]]) -> datetime:
     """Chuyển chuỗi ISO (có +07:00 hoặc Z) về datetime naive theo giờ Việt Nam (+07:00)."""
     if not ts_str:
         return now_vn_naive()
-    try:
-        if isinstance(ts_str, datetime):
-            dt = ts_str
-        else:
-            cleaned = str(ts_str).strip().replace("Z", "+00:00")
-            dt = datetime.fromisoformat(cleaned)
-        if dt.tzinfo is not None:
-            dt = dt.astimezone(VN_TZ).replace(tzinfo=None)
-        return dt
-    except ValueError:
-        return now_vn_naive()
+    if isinstance(ts_str, datetime):
+        dt = ts_str
+    else:
+        cleaned = str(ts_str).strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(cleaned)
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(VN_TZ).replace(tzinfo=None)
+    return dt
 
 
 def to_vn_iso(dt: Optional[datetime]) -> Optional[str]:
@@ -70,7 +118,9 @@ def _parse_embedding(raw: Any) -> Optional[List[float]]:
             raw = json.loads(raw)
         except Exception:
             return None
-    if isinstance(raw, list) and len(raw) == 2048:
+    if isinstance(raw, list) and raw and all(
+        isinstance(value, (int, float)) and math.isfinite(value) for value in raw
+    ):
         return raw
     return None
 
@@ -132,7 +182,7 @@ def match_or_create_global_id(
         if matched_plate_event and matched_plate_event.global_id:
             return matched_plate_event.global_id, 1.0, True, "plate_match"
 
-    if new_vector and len(new_vector) == 2048:
+    if new_vector:
         candidates = (
             db.query(models.FeatureVector, models.Event)
             .join(
@@ -188,7 +238,11 @@ def ingest_ai_v1_payload(
         if cam_id_override and cam_id_override.strip().lower() != "string"
         else None
     )
-    video_meta = payload.get("video") or {}
+    video_meta = payload.get("video")
+    if video_meta is None:
+        video_meta = {}
+    if not isinstance(video_meta, dict):
+        raise ValueError("video phải là một object")
     cam_id = (
         clean_override
         or video_meta.get("camera_id")
@@ -242,11 +296,15 @@ def ingest_ai_v1_payload(
                     extracted_crops += 1
 
     tracklets = payload.get("tracklets", [])
+    if not isinstance(tracklets, list):
+        raise ValueError("tracklets phải là một mảng")
     saved_count = 0
     skipped_stationary = 0
     skipped_duplicates = 0
 
     for t in tracklets:
+        if not isinstance(t, dict) or not t.get("tracklet_id"):
+            raise ValueError("Mỗi tracklet phải là một object có tracklet_id")
         is_moving = bool(t.get("is_moving", True))
         if skip_stationary and not is_moving:
             skipped_stationary += 1
@@ -272,9 +330,44 @@ def ingest_ai_v1_payload(
         v_type = t.get("vehicle_type") or "unknown"
         type_conf = t.get("type_conf")
 
-        embeddings = t.get("embeddings") or []
-        emb0 = embeddings[0] if embeddings and isinstance(embeddings[0], dict) else None
-        vector = emb0.get("vector") if emb0 and len(emb0.get("vector", [])) == 2048 else None
+        embeddings = t.get("embeddings", [])
+        if embeddings is None:
+            embeddings = []
+        if not isinstance(embeddings, list):
+            raise ValueError(f"embeddings của tracklet {veh_id} phải là một mảng")
+        validated_embeddings = []
+        for embedding in embeddings:
+            if not isinstance(embedding, dict):
+                raise ValueError(f"Embedding của tracklet {veh_id} không hợp lệ")
+            raw_vector = embedding.get("vector", [])
+            if not isinstance(raw_vector, list):
+                raise ValueError(f"Vector của tracklet {veh_id} phải là một mảng")
+            dimension = embedding.get("dim", len(raw_vector))
+            if type(dimension) is not int or dimension < 0 or len(raw_vector) != dimension:
+                raise ValueError(f"Dim vector không khớp với tracklet {veh_id}")
+            try:
+                vector_values = [float(value) for value in raw_vector]
+            except (TypeError, ValueError):
+                raise ValueError(f"Vector của tracklet {veh_id} chứa giá trị không phải số")
+            if not all(math.isfinite(value) for value in vector_values):
+                raise ValueError(f"Vector của tracklet {veh_id} chứa NaN hoặc Infinity")
+            n_crops = embedding.get("n_crops", 0)
+            if type(n_crops) is not int or n_crops < 0:
+                raise ValueError(f"n_crops không hợp lệ cho tracklet {veh_id}")
+            validated_embeddings.append(
+                {
+                    "model_name": str(
+                        embedding.get("model")
+                        or embedding.get("model_name")
+                        or "unknown"
+                    ),
+                    "dim": dimension,
+                    "n_crops": n_crops,
+                    "vector": vector_values,
+                }
+            )
+        emb0 = next((item for item in validated_embeddings if item["vector"]), None)
+        vector = emb0["vector"] if emb0 else None
         n_crops = int(emb0.get("n_crops", 0)) if emb0 else 0
 
         existing_veh = (
@@ -331,6 +424,20 @@ def ingest_ai_v1_payload(
                 confidence_score=conf_score,
             )
         )
+
+        for embedding in validated_embeddings:
+            if embedding["vector"]:
+                db.add(
+                    models.TrackletEmbedding(
+                        tracklet_id=veh_id,
+                        batch_id=batch_id,
+                        job_id=job_id,
+                        model_name=embedding["model_name"],
+                        dim=embedding["dim"],
+                        n_crops=embedding["n_crops"],
+                        vector_json=embedding["vector"],
+                    )
+                )
 
         if vector:
             db.add(

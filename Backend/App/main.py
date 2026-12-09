@@ -5,8 +5,13 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from pathlib import PurePosixPath
+import os
+import shutil
+import subprocess
+import threading
 from typing import Optional
 
+from dotenv import dotenv_values
 from fastapi import (
     BackgroundTasks,
     Depends,
@@ -22,8 +27,8 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from sqlalchemy import case, func, or_
+from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 
 import models
@@ -47,29 +52,37 @@ from config import (
     MAX_CAMERAS,
     MAX_PENDING_JOBS,
     MAX_UPLOAD_MB,
+    RAW_JSON_DIR,
     UPLOADS_DIR,
     WORKER_API_KEY,
 )
-from database import SessionLocal, engine, get_db
+from database import SessionLocal, engine, get_db, migrate_v220_columns
 from services.tracking_logic import (
+    build_matching_config,
     ensure_camera_exists,
     ingest_ai_v1_payload,
     match_or_create_global_id,
     now_vn_naive,
     parse_vn_naive,
-    run_batch_matching_background,
+    run_engine_matching,
     to_vn_iso,
 )
 
 logger = logging.getLogger(__name__)
 MAX_CROPS_ZIP_BYTES = 100 * 1024 * 1024
+_versioned_match_locks = {}
+_versioned_match_locks_guard = threading.Lock()
 
 models.Base.metadata.create_all(bind=engine)
+migrate_v220_columns()
 
 with SessionLocal() as _init_db:
     ensure_default_admin(_init_db)
+    if not _init_db.query(models.KaggleTrigger).filter(models.KaggleTrigger.id == 1).first():
+        _init_db.add(models.KaggleTrigger(id=1, state="idle"))
+        _init_db.commit()
 
-app = FastAPI(title="MTMCT Backend API", version="2.1.0")
+app = FastAPI(title="MTMCT Backend API", version="2.2.0")
 
 
 @app.on_event("startup")
@@ -102,7 +115,7 @@ app.add_middleware(
 
 @app.get("/health", tags=["System"])
 def health_check():
-    return {"status": "ok", "version": "2.1.0", "server_time": to_vn_iso(now_vn_naive())}
+    return {"status": "ok", "version": "2.2.0", "server_time": to_vn_iso(now_vn_naive())}
 
 
 # =====================================================================
@@ -258,7 +271,12 @@ def _maybe_trigger_batch_matching(
 ) -> bool:
     if not batch_id:
         return False
-    batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
+    batch = (
+        db.query(models.Batch)
+        .filter(models.Batch.batch_id == batch_id)
+        .with_for_update()
+        .first()
+    )
     if not batch or batch.match_status == "matching":
         return False
 
@@ -266,16 +284,223 @@ def _maybe_trigger_batch_matching(
     if not jobs:
         return False
 
-    all_done = all(j.status == "done" for j in jobs)
-    reached_target = batch.is_sealed or (batch.total_jobs > 0 and len(jobs) >= batch.total_jobs)
-
-    if all_done and reached_target:
+    done_count = sum(job.status == "done" for job in jobs)
+    if (
+        batch.total_jobs > 0
+        and len(jobs) == batch.total_jobs
+        and done_count == batch.total_jobs
+    ):
         batch.is_sealed = True
         batch.match_status = "matching"
         db.commit()
-        background_tasks.add_task(run_batch_matching_background, batch_id)
+        background_tasks.add_task(_run_versioned_match_background, batch_id)
         return True
     return False
+
+
+def _execute_versioned_matching(
+    db: Session,
+    batch_id: str,
+    match_options: Optional[dict] = None,
+):
+    match_options = match_options or {}
+    batch = (
+        db.query(models.Batch)
+        .filter(models.Batch.batch_id == batch_id)
+        .with_for_update()
+        .first()
+    )
+    if not batch:
+        raise ValueError(f"Không tìm thấy batch_id={batch_id}")
+    jobs = (
+        db.query(models.Job)
+        .filter(models.Job.batch_id == batch_id)
+        .order_by(models.Job.created_at.asc())
+        .all()
+    )
+    done_jobs = [job for job in jobs if job.status == "done"]
+    if not batch.total_jobs or len(jobs) != batch.total_jobs or len(done_jobs) != batch.total_jobs:
+        raise ValueError("Batch chưa có đúng số job hoàn tất theo total_jobs")
+
+    json_paths = []
+    views = {}
+    for job in done_jobs:
+        raw_path = _managed_file_to_delete(job.raw_json_path, RAW_JSON_DIR)
+        if not raw_path or not raw_path.is_file():
+            raise ValueError(f"Thiếu JSON gốc của job {job.job_id}")
+        json_paths.append(str(raw_path))
+        if job.camera_config_version_id:
+            camera_config = (
+                db.query(models.CameraConfigVersion)
+                .filter(models.CameraConfigVersion.id == job.camera_config_version_id)
+                .first()
+            )
+            if camera_config:
+                views[job.camera_id] = camera_config.view
+
+    topology = None
+    if batch.topology_version_id:
+        topology = (
+            db.query(models.TopologyVersion)
+            .filter(models.TopologyVersion.id == batch.topology_version_id)
+            .first()
+        )
+
+    decisions = [
+        {
+            "tracklet_a": row.tracklet_a,
+            "tracklet_b": row.tracklet_b,
+            "decision": row.decision,
+        }
+        for row in db.query(models.MatchDecision)
+        .filter(models.MatchDecision.batch_id == batch_id)
+        .order_by(models.MatchDecision.tracklet_a, models.MatchDecision.tracklet_b)
+        .all()
+    ]
+    declared_models = list(
+        dict.fromkeys(
+            model_name
+            for job in done_jobs
+            for model_name in (job.reid_models or [])
+        )
+    )
+    routes = topology.routes_json if topology else []
+    overlaps = topology.overlap_json if topology else []
+    config = build_matching_config(
+        match_options,
+        views,
+        routes,
+        overlaps,
+        declared_models,
+    )
+
+    decision_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".json", prefix="decisions-",
+            dir=RAW_JSON_DIR, delete=False,
+        ) as decision_file:
+            json.dump(decisions, decision_file, ensure_ascii=False)
+            decision_path = Path(decision_file.name)
+        result = run_engine_matching(json_paths, config, str(decision_path))
+    finally:
+        if decision_path:
+            decision_path.unlink(missing_ok=True)
+
+    run_version = (
+        db.query(func.max(models.MatchRun.run_version))
+        .filter(models.MatchRun.batch_id == batch_id)
+        .scalar()
+        or 0
+    ) + 1
+    db.query(models.MatchRun).filter(
+        models.MatchRun.batch_id == batch_id,
+        models.MatchRun.is_active.is_(True),
+    ).update({models.MatchRun.is_active: False}, synchronize_session=False)
+    match_run = models.MatchRun(
+        batch_id=batch_id,
+        run_version=run_version,
+        topology_version_id=topology.id if topology else None,
+        params_json=result["params"],
+        summary_json=result["summary"],
+        decisions_snapshot_json=decisions,
+        is_active=True,
+    )
+    db.add(match_run)
+    db.flush()
+
+    method_by_tracklet = {}
+    for vehicle in result["vehicles"]:
+        for tracklet_id in vehicle["tracklets"]:
+            method_by_tracklet[tracklet_id] = vehicle
+    for tracklet_id, engine_global_id in result["tracklet_to_global"].items():
+        vehicle = method_by_tracklet[tracklet_id]
+        global_id = f"{batch_id}_{engine_global_id}"
+        db.add(
+            models.MatchRunAssignment(
+                match_run_id=match_run.id,
+                tracklet_id=tracklet_id,
+                global_id=global_id,
+                vehicle_type=vehicle.get("vehicle_type"),
+                plate_text=vehicle.get("plate_text"),
+                min_score=vehicle.get("min_score"),
+                method=vehicle.get("method"),
+            )
+        )
+        event = (
+            db.query(models.Event)
+            .filter(
+                models.Event.batch_id == batch_id,
+                models.Event.vehicle_id == tracklet_id,
+            )
+            .first()
+        )
+        if event:
+            event.global_id = global_id
+            event.match_method = vehicle.get("method")
+
+    for candidate in result["candidates"]:
+        db.add(
+            models.MatchCandidate(
+                batch_id=batch_id,
+                match_run_id=match_run.id,
+                tracklet_a=candidate["tracklet_a"],
+                tracklet_b=candidate["tracklet_b"],
+                camera_a=candidate["camera_a"],
+                camera_b=candidate["camera_b"],
+                crop_a=candidate.get("crop_a"),
+                crop_b=candidate.get("crop_b"),
+                score=float(candidate["score"]),
+                gap_s=float(candidate["gap_s"]),
+                kind=candidate.get("kind"),
+                global_id_a=(
+                    f"{batch_id}_{candidate['global_id_a']}"
+                    if candidate.get("global_id_a") else None
+                ),
+                global_id_b=(
+                    f"{batch_id}_{candidate['global_id_b']}"
+                    if candidate.get("global_id_b") else None
+                ),
+                status="pending",
+            )
+        )
+    batch.match_status = "done"
+    batch.match_summary = result["summary"]
+    batch.match_error = None
+    db.commit()
+    return {
+        "match_run_id": match_run.id,
+        "run_version": run_version,
+        "summary": result["summary"],
+    }
+
+
+def _versioned_match_lock(batch_id: str):
+    with _versioned_match_locks_guard:
+        return _versioned_match_locks.setdefault(batch_id, threading.Lock())
+
+
+def _run_versioned_match_background(batch_id: str) -> None:
+    with _versioned_match_lock(batch_id):
+        with SessionLocal() as db:
+            try:
+                batch = (
+                    db.query(models.Batch)
+                    .filter(models.Batch.batch_id == batch_id)
+                    .with_for_update()
+                    .first()
+                )
+                if not batch or batch.match_status != "matching":
+                    return
+                _execute_versioned_matching(db, batch_id)
+            except Exception as error:
+                db.rollback()
+                batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
+                if batch:
+                    batch.match_status = "failed"
+                    batch.match_error = str(error)[:4000]
+                    db.commit()
+                logger.exception("Versioned matching failed for batch_id=%s", batch_id)
 
 
 # =====================================================================
@@ -531,6 +756,156 @@ def create_camera(
     return {"status": "success", "camera": cam}
 
 
+def _camera_config_response(config):
+    return {
+        "id": config.id,
+        "camera_id": config.camera_id,
+        "version": config.version,
+        "view": config.view,
+        "frame_width": config.frame_width,
+        "frame_height": config.frame_height,
+        "roi": config.roi_json,
+        "is_active": config.is_active,
+        "created_at": to_vn_iso(config.created_at),
+    }
+
+
+@app.get("/api/v1/cameras/{camera_id}/configs", tags=["Cameras"])
+def list_camera_configs(
+    camera_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not db.query(models.Camera).filter(models.Camera.cam_id == camera_id).first():
+        raise HTTPException(status_code=404, detail="Không tìm thấy camera")
+    configs = (
+        db.query(models.CameraConfigVersion)
+        .filter(models.CameraConfigVersion.camera_id == camera_id)
+        .order_by(models.CameraConfigVersion.version.desc())
+        .all()
+    )
+    return {"data": [_camera_config_response(config) for config in configs]}
+
+
+@app.post("/api/v1/cameras/{camera_id}/configs", tags=["Cameras"])
+def create_camera_config(
+    camera_id: str,
+    req: schemas.CameraConfigCreate,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    camera = (
+        db.query(models.Camera)
+        .filter(models.Camera.cam_id == camera_id)
+        .with_for_update()
+        .first()
+    )
+    if not camera:
+        raise HTTPException(status_code=404, detail="Không tìm thấy camera")
+    previous = (
+        db.query(models.CameraConfigVersion)
+        .filter(
+            models.CameraConfigVersion.camera_id == camera_id,
+            models.CameraConfigVersion.is_active.is_(True),
+        )
+        .all()
+    )
+    version = (
+        db.query(func.max(models.CameraConfigVersion.version))
+        .filter(models.CameraConfigVersion.camera_id == camera_id)
+        .scalar()
+        or 0
+    ) + 1
+    for config in previous:
+        config.is_active = False
+    created = models.CameraConfigVersion(
+        camera_id=camera_id,
+        version=version,
+        view=req.view,
+        frame_width=req.frame_width,
+        frame_height=req.frame_height,
+        roi_json=[list(point) for point in req.roi] if req.roi is not None else None,
+        is_active=True,
+    )
+    db.add(created)
+    db.commit()
+    db.refresh(created)
+    return {"status": "success", "config": _camera_config_response(created)}
+
+
+def _topology_response(topology):
+    return {
+        "id": topology.id,
+        "site_id": topology.site_id,
+        "version": topology.version,
+        "routes": topology.routes_json,
+        "overlap": topology.overlap_json,
+        "is_active": topology.is_active,
+        "created_at": to_vn_iso(topology.created_at),
+    }
+
+
+@app.get("/api/v1/sites/{site_id}/topologies", tags=["Topology"])
+def list_topologies(
+    site_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    topologies = (
+        db.query(models.TopologyVersion)
+        .filter(models.TopologyVersion.site_id == site_id)
+        .order_by(models.TopologyVersion.version.desc())
+        .all()
+    )
+    return {"data": [_topology_response(topology) for topology in topologies]}
+
+
+@app.post("/api/v1/sites/{site_id}/topologies", tags=["Topology"])
+def create_topology(
+    site_id: str,
+    req: schemas.TopologyCreate,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    site = (
+        db.query(models.Site)
+        .filter(models.Site.site_id == site_id)
+        .with_for_update()
+        .first()
+    )
+    if not site:
+        site = models.Site(site_id=site_id, name=site_id)
+        db.add(site)
+        db.flush()
+    previous = (
+        db.query(models.TopologyVersion)
+        .filter(
+            models.TopologyVersion.site_id == site_id,
+            models.TopologyVersion.is_active.is_(True),
+        )
+        .all()
+    )
+    version = (
+        db.query(func.max(models.TopologyVersion.version))
+        .filter(models.TopologyVersion.site_id == site_id)
+        .scalar()
+        or 0
+    ) + 1
+    for topology in previous:
+        topology.is_active = False
+    created = models.TopologyVersion(
+        site_id=site_id,
+        version=version,
+        routes_json=[route.model_dump(by_alias=True) for route in req.routes],
+        overlap_json=[list(pair) for pair in req.overlap],
+        is_active=True,
+    )
+    db.add(created)
+    db.commit()
+    db.refresh(created)
+    return {"status": "success", "topology": _topology_response(created)}
+
+
 @app.get(
     "/api/v1/stats/overview",
     tags=["Dashboard"],
@@ -554,7 +929,14 @@ def get_overview_stats(
         "failed_jobs": job_status_counts["failed"],
         "total_events": db.query(models.Event).count(),
         "pending_candidates": db.query(models.MatchCandidate)
-        .filter(models.MatchCandidate.status == "pending")
+        .join(
+            models.MatchRun,
+            models.MatchCandidate.match_run_id == models.MatchRun.id,
+        )
+        .filter(
+            models.MatchCandidate.status == "pending",
+            models.MatchRun.is_active.is_(True),
+        )
         .count(),
     }
 
@@ -601,6 +983,8 @@ def list_batches(
             {
                 "batch_id": b.batch_id,
                 "name": b.name,
+                "site_id": b.site_id,
+                "topology_version_id": b.topology_version_id,
                 "total_jobs": b.total_jobs,
                 **stats,
                 "is_sealed": b.is_sealed,
@@ -622,8 +1006,35 @@ def create_batch(
     batch_id = _clean_optional_str(req.batch_id) or f"batch_{uuid.uuid4().hex[:8]}"
     if db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first():
         raise HTTPException(status_code=409, detail=f"Batch {batch_id} đã tồn tại")
+    if req.site_id and not db.query(models.Site).filter(models.Site.site_id == req.site_id).first():
+        db.add(models.Site(site_id=req.site_id, name=req.site_id))
+        db.flush()
+    topology_version_id = req.topology_version_id
+    if topology_version_id is not None:
+        topology = (
+            db.query(models.TopologyVersion)
+            .filter(models.TopologyVersion.id == topology_version_id)
+            .first()
+        )
+        if not topology or (req.site_id and topology.site_id != req.site_id):
+            raise HTTPException(status_code=400, detail="topology_version_id không hợp lệ cho site")
+        if not req.site_id:
+            req.site_id = topology.site_id
+    elif req.site_id:
+        topology = (
+            db.query(models.TopologyVersion)
+            .filter(
+                models.TopologyVersion.site_id == req.site_id,
+                models.TopologyVersion.is_active.is_(True),
+            )
+            .order_by(models.TopologyVersion.version.desc())
+            .first()
+        )
+        topology_version_id = topology.id if topology else None
     batch = models.Batch(
         batch_id=batch_id,
+        site_id=req.site_id,
+        topology_version_id=topology_version_id,
         name=_clean_optional_str(req.name) or batch_id,
         total_jobs=req.total_jobs,
         is_sealed=False,
@@ -644,6 +1055,8 @@ def create_batch(
         "status": "success",
         "batch_id": batch.batch_id,
         "total_jobs": batch.total_jobs,
+        "site_id": batch.site_id,
+        "topology_version_id": batch.topology_version_id,
         "match_status": batch.match_status,
     }
 
@@ -660,7 +1073,11 @@ def seal_batch(
     if not batch:
         raise HTTPException(status_code=404, detail="Không tìm thấy batch")
     actual_jobs = db.query(models.Job).filter(models.Job.batch_id == batch_id).count()
-    batch.total_jobs = actual_jobs
+    if actual_jobs != batch.total_jobs:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Batch khai báo {batch.total_jobs} job nhưng hiện có {actual_jobs}.",
+        )
     batch.is_sealed = True
     log_audit(db, action="SEAL_BATCH", user=current_user, target_type="batch", target_id=batch_id, request=request)
     db.commit()
@@ -668,7 +1085,10 @@ def seal_batch(
     return {
         "status": "success",
         "batch_id": batch_id,
-        "total_jobs": actual_jobs,
+        "total_jobs": batch.total_jobs,
+        "site_id": batch.site_id,
+        "topology_version_id": batch.topology_version_id,
+        "uploaded_jobs": actual_jobs,
         "matching_triggered": triggered,
     }
 
@@ -676,19 +1096,102 @@ def seal_batch(
 @app.post("/api/v1/batches/{batch_id}/match", tags=["Batches & Jobs"])
 def trigger_batch_match_manually(
     batch_id: str,
-    background_tasks: BackgroundTasks,
     request: Request,
+    req: schemas.MatchRunRequest = schemas.MatchRunRequest(),
     current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
-    if not batch:
+    with _versioned_match_lock(batch_id):
+        batch = (
+            db.query(models.Batch)
+            .filter(models.Batch.batch_id == batch_id)
+            .with_for_update()
+            .first()
+        )
+        if not batch:
+            raise HTTPException(status_code=404, detail="Không tìm thấy batch")
+        jobs = db.query(models.Job).filter(models.Job.batch_id == batch_id).all()
+        if (
+            not batch.total_jobs
+            or len(jobs) != batch.total_jobs
+            or sum(job.status == "done" for job in jobs) != batch.total_jobs
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Chỉ có thể ghép khi số job hoàn tất bằng chính xác batch.total_jobs.",
+            )
+        if batch.match_status == "matching":
+            raise HTTPException(status_code=409, detail="Batch đang được ghép.")
+        batch.match_status = "matching"
+        batch.match_error = None
+        log_audit(db, action="MANUAL_MATCH_BATCH", user=current_user, target_type="batch", target_id=batch_id, request=request)
+        try:
+            result = _execute_versioned_matching(
+                db,
+                batch_id,
+                req.model_dump(exclude_none=True),
+            )
+        except ValueError as error:
+            db.rollback()
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except Exception:
+            db.rollback()
+            logger.exception("Manual matching failed for batch_id=%s", batch_id)
+            raise HTTPException(status_code=500, detail="Lỗi nội bộ khi ghép batch.")
+    return {
+        "status": "success",
+        "batch_id": batch_id,
+        "match_status": "done",
+        **result,
+    }
+
+
+@app.get("/api/v1/batches/{batch_id}/match-runs", tags=["Matching Review"])
+def list_match_runs(
+    batch_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not db.query(models.Batch.batch_id).filter(models.Batch.batch_id == batch_id).first():
         raise HTTPException(status_code=404, detail="Không tìm thấy batch")
-    batch.match_status = "matching"
-    log_audit(db, action="MANUAL_MATCH_BATCH", user=current_user, target_type="batch", target_id=batch_id, request=request)
-    db.commit()
-    background_tasks.add_task(run_batch_matching_background, batch_id)
-    return {"status": "success", "batch_id": batch_id, "match_status": "matching"}
+    runs = (
+        db.query(models.MatchRun)
+        .filter(models.MatchRun.batch_id == batch_id)
+        .order_by(models.MatchRun.run_version.desc())
+        .all()
+    )
+    assignments_by_run = {}
+    if runs:
+        for assignment in (
+            db.query(models.MatchRunAssignment)
+            .filter(models.MatchRunAssignment.match_run_id.in_([run.id for run in runs]))
+            .all()
+        ):
+            assignments_by_run.setdefault(assignment.match_run_id, []).append(
+                {
+                    "tracklet_id": assignment.tracklet_id,
+                    "global_id": assignment.global_id,
+                    "vehicle_type": assignment.vehicle_type,
+                    "plate_text": assignment.plate_text,
+                    "min_score": assignment.min_score,
+                    "method": assignment.method,
+                }
+            )
+    return {
+        "data": [
+            {
+                "id": run.id,
+                "run_version": run.run_version,
+                "topology_version_id": run.topology_version_id,
+                "params": run.params_json,
+                "summary": run.summary_json,
+                "assignments": assignments_by_run.get(run.id, []),
+                "is_active": run.is_active,
+                "created_at": to_vn_iso(run.created_at),
+            }
+            for run in runs
+        ]
+    }
 
 
 @app.get("/api/v1/batches/{batch_id}", tags=["Batches & Jobs"])
@@ -711,6 +1214,8 @@ def get_batch_status(
     return {
         "batch_id": batch.batch_id,
         "name": batch.name,
+        "site_id": batch.site_id,
+        "topology_version_id": batch.topology_version_id,
         "total_jobs": batch.total_jobs,
         "is_sealed": batch.is_sealed,
         "match_status": batch.match_status,
@@ -722,6 +1227,8 @@ def get_batch_status(
                 "video_id": j.video_id,
                 "camera_id": j.camera_id,
                 "start_time": j.start_time,
+                "start_time_source": j.start_time_source,
+                "camera_config_version_id": j.camera_config_version_id,
                 "status": j.status,
                 "worker_id": j.worker_id,
                 "progress": j.progress,
@@ -759,6 +1266,13 @@ def delete_batch(
     event_ids = [event.event_id for event in events]
     crop_paths = {event.image_path for event in events if event.image_path}
     video_paths = {job.video_path for job in jobs if job.video_path}
+    raw_json_paths = {job.raw_json_path for job in jobs if job.raw_json_path}
+    match_run_ids = [
+        row[0]
+        for row in db.query(models.MatchRun.id)
+        .filter(models.MatchRun.batch_id == batch_id)
+        .all()
+    ]
     feature_vector_ids = [
         row[0]
         for row in db.query(models.FeatureVector.id)
@@ -793,6 +1307,19 @@ def delete_batch(
         db.query(models.MatchCandidate).filter(
             models.MatchCandidate.batch_id == batch_id
         ).delete(synchronize_session=False)
+    if match_run_ids:
+        db.query(models.MatchRunAssignment).filter(
+            models.MatchRunAssignment.match_run_id.in_(match_run_ids)
+        ).delete(synchronize_session=False)
+    db.query(models.MatchDecision).filter(
+        models.MatchDecision.batch_id == batch_id
+    ).delete(synchronize_session=False)
+    db.query(models.MatchRun).filter(
+        models.MatchRun.batch_id == batch_id
+    ).delete(synchronize_session=False)
+    db.query(models.TrackletEmbedding).filter(
+        models.TrackletEmbedding.batch_id == batch_id
+    ).delete(synchronize_session=False)
     if feature_vector_ids:
         db.query(models.FeatureVector).filter(
             models.FeatureVector.id.in_(feature_vector_ids)
@@ -838,6 +1365,10 @@ def delete_batch(
             path = _managed_file_to_delete(video_path, UPLOADS_DIR)
             if path is not None:
                 files_to_delete.add(path)
+    for raw_json_path in raw_json_paths:
+        path = _managed_file_to_delete(raw_json_path, RAW_JSON_DIR)
+        if path is not None:
+            files_to_delete.add(path)
 
     deleted_files = 0
     cleanup_failed = False
@@ -871,12 +1402,44 @@ def delete_batch(
 # 2. UPLOAD VIDEO (.mp4 <= 2,5 GB) & TRẠNG THÁI WORKER
 # =====================================================================
 
+def _probe_video_dimensions(path: Path):
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        logger.warning("ffprobe is unavailable; video dimensions were not checked")
+        return None
+    try:
+        result = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=s=x:p=0",
+                str(path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        width, height = (int(value) for value in result.stdout.strip().split("x", 1))
+        return width, height
+    except (OSError, ValueError, subprocess.SubprocessError):
+        logger.exception("Could not probe uploaded video dimensions")
+        return None
+
+
 @app.post("/api/v1/jobs/upload", tags=["Batches & Jobs"])
 def upload_video_job(
     request: Request,
     video_file: UploadFile = File(..., description="Chỉ nhận file .mp4 (tối đa 2560 MB)"),
     camera_id: str = Form(..., description="Mã camera (VD: CAM_01)"),
     start_time: str = Form(..., description="Giờ bắt đầu quay chuẩn ISO +07:00"),
+    start_time_source: str = Form("estimated"),
     batch_id: Optional[str] = Form(None),
     video_id: Optional[str] = Form(None),
     current_user: models.User = Depends(get_current_user),
@@ -892,6 +1455,12 @@ def upload_video_job(
     if not cam_id_clean or not start_time_clean:
         video_file.file.close()
         raise HTTPException(status_code=400, detail="Thiếu camera_id hoặc start_time")
+    if start_time_source not in ("clock_on_frame", "estimated"):
+        video_file.file.close()
+        raise HTTPException(
+            status_code=422,
+            detail="start_time_source phải là clock_on_frame hoặc estimated.",
+        )
 
     reclaim_stale_jobs(db)
     pending_count = (
@@ -915,6 +1484,21 @@ def upload_video_job(
     batch_id_clean = _clean_optional_str(batch_id)
     if batch_id_clean:
         batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id_clean).first()
+        if batch and batch.is_sealed:
+            video_file.file.close()
+            raise HTTPException(status_code=409, detail="Batch đã khóa, không nhận thêm video.")
+        if batch:
+            existing_jobs = (
+                db.query(models.Job)
+                .filter(models.Job.batch_id == batch_id_clean)
+                .all()
+            )
+            if len(existing_jobs) >= batch.total_jobs:
+                video_file.file.close()
+                raise HTTPException(status_code=409, detail="Batch đã đủ số job đã khai báo.")
+            if any(existing_job.camera_id == cam_id_clean for existing_job in existing_jobs):
+                video_file.file.close()
+                raise HTTPException(status_code=409, detail="Camera này đã có job trong batch.")
         if not batch:
             batch = models.Batch(
                 batch_id=batch_id_clean,
@@ -940,6 +1524,15 @@ def upload_video_job(
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     vid_id = _clean_optional_str(video_id) or f"vid_{cam_id_clean}_{uuid.uuid4().hex[:6]}"
     save_path = UPLOADS_DIR / f"{job_id}.mp4"
+    active_camera_config = (
+        db.query(models.CameraConfigVersion)
+        .filter(
+            models.CameraConfigVersion.camera_id == cam_id_clean,
+            models.CameraConfigVersion.is_active.is_(True),
+        )
+        .order_by(models.CameraConfigVersion.version.desc())
+        .first()
+    )
 
     max_bytes = MAX_UPLOAD_MB * 1024 * 1024
     total_written = 0
@@ -970,12 +1563,30 @@ def upload_video_job(
         video_file.file.close()
 
     size_mb = round(total_written / (1024 * 1024), 2)
+    video_dimensions = _probe_video_dimensions(save_path)
+    resolution_warning = None
+    if active_camera_config and video_dimensions and video_dimensions != (
+        active_camera_config.frame_width,
+        active_camera_config.frame_height,
+    ):
+        resolution_warning = (
+            f"Video {video_dimensions[0]}x{video_dimensions[1]} khác ROI v"
+            f"{active_camera_config.version} ({active_camera_config.frame_width}x"
+            f"{active_camera_config.frame_height})"
+        )
+        logger.warning(
+            "Video dimensions differ from active ROI config: camera_id=%s job_id=%s",
+            cam_id_clean,
+            job_id,
+        )
     job = models.Job(
         job_id=job_id,
         batch_id=batch_id_clean,
         video_id=vid_id,
         camera_id=cam_id_clean,
+        camera_config_version_id=active_camera_config.id if active_camera_config else None,
         start_time=start_time_clean,
+        start_time_source=start_time_source,
         video_path=str(save_path),
         status="pending",
     )
@@ -998,6 +1609,10 @@ def upload_video_job(
         "video_id": job.video_id,
         "camera_id": job.camera_id,
         "start_time": job.start_time,
+        "start_time_source": job.start_time_source,
+        "camera_config_version_id": job.camera_config_version_id,
+        "video_dimensions": list(video_dimensions) if video_dimensions else None,
+        "resolution_warning": resolution_warning,
         "job_status": job.status,
         "size_mb": size_mb,
     }
@@ -1020,6 +1635,8 @@ def get_job_status(
         "video_id": job.video_id,
         "camera_id": job.camera_id,
         "start_time": job.start_time,
+        "start_time_source": job.start_time_source,
+        "camera_config_version_id": job.camera_config_version_id,
         "status": job.status,
         "worker_id": job.worker_id,
         "progress": job.progress,
@@ -1050,10 +1667,139 @@ def get_worker_status(
             }
         )
 
+    trigger = db.query(models.KaggleTrigger).filter(models.KaggleTrigger.id == 1).first()
+    kaggle_state = "idle"
+    triggered_at = trigger.triggered_at if trigger else None
+    if any(worker["online"] for worker in active_workers):
+        kaggle_state = "running"
+    elif trigger and trigger.state == "failed":
+        kaggle_state = "idle"
+    elif triggered_at and (now - triggered_at).total_seconds() <= 180:
+        kaggle_state = "waiting_kaggle"
+
     return {
         "online": any(w["online"] for w in active_workers),
         "offline_threshold_sec": HEARTBEAT_OFFLINE_SEC,
         "workers": active_workers,
+        "kaggle_state": kaggle_state,
+        "triggered_at": to_vn_iso(triggered_at),
+        "kaggle_error": trigger.last_error if trigger and trigger.state == "failed" else None,
+    }
+
+
+def _run_kaggle_push(kernel_dir: str, kaggle_env: dict) -> None:
+    try:
+        with tempfile.TemporaryDirectory(prefix="kaggle-config-") as config_dir:
+            kaggle_env["KAGGLE_CONFIG_DIR"] = config_dir
+            subprocess.run(
+                ["kaggle", "kernels", "push", "-p", kernel_dir],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                env=kaggle_env,
+            )
+    except (OSError, subprocess.SubprocessError):
+        logger.exception("Kaggle kernel push failed")
+        with SessionLocal() as db:
+            trigger = db.query(models.KaggleTrigger).filter(models.KaggleTrigger.id == 1).first()
+            if trigger:
+                trigger.state = "failed"
+                trigger.last_error = "Không thể gửi notebook lên Kaggle; kiểm tra cấu hình và log máy chủ."
+                db.commit()
+
+
+def _load_kaggle_env_values(app_env_path: Path, backend_env_path: Path) -> dict:
+    env_values = {}
+    for env_path in (app_env_path, backend_env_path):
+        if env_path.is_file():
+            env_values.update(dotenv_values(env_path, interpolate=False))
+    for key in (
+        "KAGGLE_USERNAME",
+        "KAGGLE_KEY",
+        "KAGGLE_API_TOKEN",
+        "KAGGLE_KERNEL_SLUG",
+        "KAGGLE_KERNEL_DIR",
+    ):
+        if os.getenv(key) is not None:
+            env_values[key] = os.environ[key]
+    return env_values
+
+
+@app.post("/api/v1/worker/trigger-kaggle", tags=["Worker Queue"])
+def trigger_kaggle(
+    background_tasks: BackgroundTasks,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    app_env_path = Path(__file__).resolve().parent / ".env"
+    backend_env_path = app_env_path.parent.parent / ".env"
+    env_values = _load_kaggle_env_values(app_env_path, backend_env_path)
+    username = env_values.get("KAGGLE_USERNAME")
+    api_key = env_values.get("KAGGLE_KEY")
+    api_token = env_values.get("KAGGLE_API_TOKEN")
+    kernel_slug = env_values.get("KAGGLE_KERNEL_SLUG")
+    kernel_dir = env_values.get("KAGGLE_KERNEL_DIR")
+    if not kernel_slug or not kernel_dir or not (api_token or (username and api_key)):
+        raise HTTPException(
+            status_code=503,
+            detail="Thiếu cấu hình Kaggle trong Backend/.env hoặc Backend/App/.env",
+        )
+    if not shutil.which("kaggle") or not Path(kernel_dir).is_dir():
+        raise HTTPException(
+            status_code=503,
+            detail="Không tìm thấy Kaggle CLI hoặc thư mục notebook đã cấu hình.",
+        )
+    metadata_path = Path(kernel_dir) / "kernel-metadata.json"
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise HTTPException(status_code=503, detail="Thiếu hoặc sai kernel-metadata.json.")
+    if metadata.get("id") != kernel_slug:
+        raise HTTPException(
+            status_code=409,
+            detail="KAGGLE_KERNEL_SLUG không khớp với id trong kernel-metadata.json.",
+        )
+
+    trigger = (
+        db.query(models.KaggleTrigger)
+        .filter(models.KaggleTrigger.id == 1)
+        .with_for_update()
+        .first()
+    )
+    if not trigger:
+        trigger = models.KaggleTrigger(id=1, state="idle")
+        db.add(trigger)
+        db.flush()
+    now = now_vn_naive()
+    cutoff = now - timedelta(seconds=180)
+    worker_online = any(
+        heartbeat.last_seen_at >= now - timedelta(seconds=HEARTBEAT_OFFLINE_SEC)
+        for heartbeat in db.query(models.WorkerHeartbeat).all()
+    )
+    if worker_online:
+        raise HTTPException(status_code=409, detail="Đã có worker online; không kích hoạt Kaggle.")
+    if trigger.triggered_at and trigger.triggered_at >= cutoff:
+        raise HTTPException(status_code=409, detail="Kaggle vừa được kích hoạt trong 180 giây gần nhất.")
+
+    kaggle_env = os.environ.copy()
+    for key in ("KAGGLE_USERNAME", "KAGGLE_KEY", "KAGGLE_API_TOKEN"):
+        kaggle_env.pop(key, None)
+    kaggle_env["KAGGLE_KERNEL_SLUG"] = str(kernel_slug)
+    if api_token:
+        kaggle_env["KAGGLE_API_TOKEN"] = str(api_token)
+    else:
+        kaggle_env["KAGGLE_USERNAME"] = str(username)
+        kaggle_env["KAGGLE_KEY"] = str(api_key)
+    trigger.triggered_at = now
+    trigger.state = "waiting_kaggle"
+    trigger.last_error = None
+    db.commit()
+    background_tasks.add_task(_run_kaggle_push, str(kernel_dir), kaggle_env)
+    return {
+        "status": "success",
+        "kaggle_state": "waiting_kaggle",
+        "triggered_at": to_vn_iso(now),
     }
 
 
@@ -1068,7 +1814,7 @@ def claim_next_job(req: schemas.JobNextRequest, db: Session = Depends(get_db)):
         db.query(models.Job)
         .filter(models.Job.status == "pending")
         .order_by(models.Job.created_at.asc())
-        .with_for_update()
+        .with_for_update(skip_locked=True)
         .first()
     )
     if not job:
@@ -1086,11 +1832,27 @@ def claim_next_job(req: schemas.JobNextRequest, db: Session = Depends(get_db)):
     _upsert_worker_heartbeat(db, worker_id=req.worker_id, current_job_id=job.job_id, progress=0)
     db.commit()
 
+    camera_config = None
+    if job.camera_config_version_id:
+        config = (
+            db.query(models.CameraConfigVersion)
+            .filter(models.CameraConfigVersion.id == job.camera_config_version_id)
+            .first()
+        )
+        if config:
+            camera_config = {
+                "view": config.view,
+                "frame_size": [config.frame_width, config.frame_height],
+                "roi": config.roi_json,
+                "roi_version": config.version,
+            }
     return {
         "job_id": job.job_id,
         "video_id": job.video_id,
         "camera_id": job.camera_id,
         "start_time": job.start_time,
+        "start_time_source": job.start_time_source,
+        "camera_config": camera_config,
         "batch_id": job.batch_id,
         "status": job.status,
         "download_url": f"/api/v1/jobs/{job.job_id}/video",
@@ -1106,6 +1868,113 @@ def download_job_video(job_id: str, db: Session = Depends(get_db)):
     if not path.exists():
         raise HTTPException(status_code=404, detail="File video đã bị xóa hoặc không tồn tại trên server")
     return FileResponse(path=str(path), filename=path.name, media_type="application/octet-stream")
+
+
+def _video_for_media(video_id: str, db: Session) -> Path:
+    job = db.query(models.Job).filter(models.Job.video_id == video_id).first()
+    if not job or not job.video_path:
+        raise HTTPException(status_code=404, detail="Không tìm thấy video")
+    path = _managed_file_to_delete(job.video_path, UPLOADS_DIR)
+    if not path or not path.is_file():
+        raise HTTPException(status_code=404, detail="File video không còn trên máy chủ")
+    return path
+
+
+@app.get("/api/v1/videos/{video_id}/first-frame", tags=["Protected Media"])
+def get_video_first_frame(
+    video_id: str,
+    current_user: models.User = Depends(get_current_user_for_media),
+    db: Session = Depends(get_db),
+):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="Máy chủ chưa cài ffmpeg.")
+    path = _video_for_media(video_id, db)
+    try:
+        result = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "pipe:1",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.exception("Could not extract first frame from video_id=%s", video_id)
+        raise HTTPException(status_code=422, detail="Không thể trích xuất khung hình đầu tiên.")
+    if not result.stdout:
+        raise HTTPException(status_code=422, detail="Video không có khung hình đọc được.")
+    return Response(content=result.stdout, media_type="image/jpeg")
+
+
+@app.get("/api/v1/videos/{video_id}/stream", tags=["Protected Media"])
+def stream_video(
+    video_id: str,
+    request: Request,
+    current_user: models.User = Depends(get_current_user_for_media),
+    db: Session = Depends(get_db),
+):
+    path = _video_for_media(video_id, db)
+    file_size = path.stat().st_size
+    range_header = request.headers.get("range")
+    if not range_header:
+        return FileResponse(path=str(path), media_type="video/mp4", headers={"Accept-Ranges": "bytes"})
+    try:
+        unit, value = range_header.split("=", 1)
+        start_text, end_text = value.split("-", 1)
+        if unit.strip() != "bytes" or "," in value:
+            raise ValueError
+        if not start_text:
+            suffix_length = int(end_text)
+            if suffix_length <= 0:
+                raise ValueError
+            start = max(0, file_size - suffix_length)
+            end = file_size - 1
+        else:
+            start = int(start_text)
+            end = min(int(end_text), file_size - 1) if end_text else file_size - 1
+        if start < 0 or start >= file_size or end < start:
+            raise ValueError
+    except (ValueError, TypeError):
+        return Response(
+            status_code=416,
+            headers={"Content-Range": f"bytes */{file_size}", "Accept-Ranges": "bytes"},
+        )
+
+    content_length = end - start + 1
+
+    def content():
+        with path.open("rb") as source:
+            source.seek(start)
+            remaining = content_length
+            while remaining:
+                chunk = source.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(
+        content(),
+        status_code=206,
+        media_type="video/mp4",
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Content-Length": str(content_length),
+        },
+    )
 
 
 @app.post("/api/v1/worker/heartbeat", tags=["Worker Queue"], dependencies=[Depends(verify_worker_key)])
@@ -1159,6 +2028,29 @@ def fail_job(job_id: str, req: schemas.JobFailRequest, db: Session = Depends(get
     return {"job_id": job.job_id, "status": job.status, "retry_count": job.retry_count}
 
 
+def _normalize_reid_models(pipeline: dict) -> list:
+    raw_reid_models = pipeline.get("reid_models")
+    normalized_models = []
+    if raw_reid_models is not None:
+        if not isinstance(raw_reid_models, list):
+            raise ValueError("run.pipeline.reid_models phải là một mảng")
+        for item in raw_reid_models:
+            if isinstance(item, str) and item.strip():
+                normalized_models.append(item.strip())
+            elif isinstance(item, dict) and (item.get("name") or item.get("model")):
+                model_name = str(item.get("name") or item.get("model")).strip()
+                if not model_name:
+                    raise ValueError("Phần tử trong run.pipeline.reid_models không hợp lệ")
+                normalized_models.append(model_name)
+            else:
+                raise ValueError("Phần tử trong run.pipeline.reid_models không hợp lệ")
+    elif pipeline.get("reid_model"):
+        model_name = str(pipeline["reid_model"]).strip()
+        if model_name:
+            normalized_models.append(model_name)
+    return normalized_models
+
+
 @app.post("/api/v1/ingest-file", tags=["AI Integration"], dependencies=[Depends(verify_worker_key)])
 def ingest_ai_json_file(
     background_tasks: BackgroundTasks,
@@ -1210,13 +2102,20 @@ def ingest_ai_json_file(
     try:
         raw_bytes = json_file.file.read()
         payload = json.loads(raw_bytes.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("JSON gốc phải là một object")
     except Exception as e:
         json_file.file.close()
         if crops_zip is not None:
             crops_zip.file.close()
         raise HTTPException(status_code=400, detail=f"File JSON không hợp lệ: {e}")
 
+    raw_json_path = RAW_JSON_DIR / (
+        f"{clean_job_id}.json" if clean_job_id else f"result_{uuid.uuid4().hex}.json"
+    )
+    raw_json_committed = False
     try:
+        raw_json_path.write_bytes(raw_bytes)
         temp_zip_path = _save_crops_zip_to_temp(crops_zip) if crops_zip is not None else None
         ingest_stats = ingest_ai_v1_payload(
             db=db,
@@ -1228,21 +2127,40 @@ def ingest_ai_json_file(
             skip_stationary=skip_stationary,
         )
 
-        video_to_delete: Optional[Path] = None
         if job:
             job.status = "done"
             job.progress = 100
             job.error_message = None
             job.error_log = None
-            if job.video_path:
-                video_to_delete = Path(job.video_path)
-                job.video_path = None
+            job.raw_json_path = str(raw_json_path)
+            run_info = payload.get("run")
+            if run_info is None:
+                run_info = {}
+            if not isinstance(run_info, dict):
+                raise ValueError("run phải là một object")
+            source = run_info.get("start_time_source")
+            if source in ("clock_on_frame", "estimated"):
+                job.start_time_source = source
+            pipeline = run_info.get("pipeline")
+            if pipeline is None:
+                pipeline = {}
+            if not isinstance(pipeline, dict):
+                raise ValueError("run.pipeline phải là một object")
+            job.reid_models = _normalize_reid_models(pipeline)
+            roi_version = pipeline.get("roi_version")
+            if type(roi_version) is not int or roi_version < 0:
+                camera_config = (
+                    db.query(models.CameraConfigVersion)
+                    .filter(models.CameraConfigVersion.id == job.camera_config_version_id)
+                    .first()
+                    if job.camera_config_version_id else None
+                )
+                roi_version = camera_config.version if camera_config else None
+            job.roi_version = roi_version
             _upsert_worker_heartbeat(db, worker_id=clean_worker_id, current_job_id=None, progress=None)
 
         db.commit()
-
-        if video_to_delete and video_to_delete.exists():
-            video_to_delete.unlink(missing_ok=True)
+        raw_json_committed = True
 
         matching_triggered = _maybe_trigger_batch_matching(db, effective_batch_id, background_tasks)
 
@@ -1256,9 +2174,19 @@ def ingest_ai_json_file(
             **ingest_stats,
         }
     except HTTPException:
+        db.rollback()
+        if not raw_json_committed:
+            raw_json_path.unlink(missing_ok=True)
         raise
+    except ValueError as e:
+        db.rollback()
+        if not raw_json_committed:
+            raw_json_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail=f"Dữ liệu AI không hợp lệ: {e}")
     except Exception as e:
         db.rollback()
+        if not raw_json_committed:
+            raw_json_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Lỗi khi nạp dữ liệu AI: {str(e)}")
     finally:
         json_file.file.close()
@@ -1279,7 +2207,17 @@ def list_match_candidates(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    active_run = (
+        db.query(models.MatchRun)
+        .filter(
+            models.MatchRun.batch_id == batch_id,
+            models.MatchRun.is_active.is_(True),
+        )
+        .first()
+    )
     q = db.query(models.MatchCandidate).filter(models.MatchCandidate.batch_id == batch_id)
+    if active_run:
+        q = q.filter(models.MatchCandidate.match_run_id == active_run.id)
     if status and status != "all":
         q = q.filter(models.MatchCandidate.status == status)
     items = q.order_by(models.MatchCandidate.score.desc()).all()
@@ -1307,6 +2245,202 @@ def list_match_candidates(
     return {"status": "success", "total": len(data), "data": data}
 
 
+def _store_match_decision(
+    db: Session,
+    batch_id: str,
+    tracklet_a: str,
+    tracklet_b: str,
+    decision: str,
+    username: str,
+):
+    if tracklet_a == tracklet_b:
+        raise HTTPException(status_code=400, detail="Hai tracklet phải khác nhau.")
+    batch = (
+        db.query(models.Batch)
+        .filter(models.Batch.batch_id == batch_id)
+        .with_for_update()
+        .first()
+    )
+    if not batch:
+        raise HTTPException(status_code=404, detail="Không tìm thấy batch")
+    if batch.match_status == "matching":
+        raise HTTPException(status_code=409, detail="Batch đang được ghép; quyết định chưa được lưu.")
+    tracklet_ids = {tracklet_a, tracklet_b}
+    event_rows = (
+        db.query(models.Event.vehicle_id, models.Event.cam_id)
+        .filter(
+            models.Event.batch_id == batch_id,
+            models.Event.vehicle_id.in_(tracklet_ids),
+        )
+        .all()
+    )
+    cameras_by_tracklet = {}
+    for row in event_rows:
+        cameras_by_tracklet.setdefault(row.vehicle_id, set()).add(row.cam_id)
+    active_run = (
+        db.query(models.MatchRun)
+        .filter(
+            models.MatchRun.batch_id == batch_id,
+            models.MatchRun.is_active.is_(True),
+        )
+        .first()
+    )
+    assigned_tracklets = set()
+    if active_run:
+        assigned_tracklets = {
+            row[0]
+            for row in db.query(models.MatchRunAssignment.tracklet_id)
+            .filter(
+                models.MatchRunAssignment.match_run_id == active_run.id,
+                models.MatchRunAssignment.tracklet_id.in_(tracklet_ids),
+            )
+            .all()
+        }
+    known_tracklets = set(cameras_by_tracklet) | assigned_tracklets
+    if any(tracklet_id not in known_tracklets for tracklet_id in tracklet_ids):
+        raise HTTPException(
+            status_code=404,
+            detail="Không tìm thấy một hoặc cả hai tracklet trong batch.",
+        )
+    if decision == "same" and any(
+        tracklet_id not in cameras_by_tracklet for tracklet_id in tracklet_ids
+    ):
+        missing_camera_ids = {
+            tracklet_id for tracklet_id in tracklet_ids
+            if tracklet_id not in cameras_by_tracklet
+        }
+        for job in db.query(models.Job).filter(models.Job.batch_id == batch_id).all():
+            raw_path = _managed_file_to_delete(job.raw_json_path, RAW_JSON_DIR)
+            if not raw_path or not raw_path.is_file():
+                continue
+            with raw_path.open(encoding="utf-8") as source:
+                payload = json.load(source)
+            video = payload.get("video") or {}
+            camera_id = video.get("camera_id") or job.camera_id
+            for tracklet in payload.get("tracklets") or []:
+                tracklet_id = tracklet.get("tracklet_id")
+                if tracklet_id in missing_camera_ids:
+                    cameras_by_tracklet.setdefault(tracklet_id, set()).add(camera_id)
+        if any(not cameras_by_tracklet.get(tracklet_id) for tracklet_id in tracklet_ids):
+            raise HTTPException(
+                status_code=409,
+                detail="Không thể xác minh camera của tracklet để xác nhận same.",
+            )
+    if decision == "same" and cameras_by_tracklet[tracklet_a] & cameras_by_tracklet[tracklet_b]:
+        raise HTTPException(
+            status_code=409,
+            detail="Không thể xác nhận same cho hai tracklet thuộc cùng camera.",
+        )
+    left, right = sorted((tracklet_a, tracklet_b))
+    saved = (
+        db.query(models.MatchDecision)
+        .filter(
+            models.MatchDecision.batch_id == batch_id,
+            models.MatchDecision.tracklet_a == left,
+            models.MatchDecision.tracklet_b == right,
+        )
+        .first()
+    )
+    if saved:
+        saved.decision = decision
+        saved.decided_by = username
+        saved.updated_at = now_vn_naive()
+    else:
+        saved = models.MatchDecision(
+            batch_id=batch_id,
+            tracklet_a=left,
+            tracklet_b=right,
+            decision=decision,
+            decided_by=username,
+        )
+        db.add(saved)
+    if active_run:
+        db.query(models.MatchCandidate).filter(
+            models.MatchCandidate.batch_id == batch_id,
+            models.MatchCandidate.match_run_id == active_run.id,
+            or_(
+                and_(
+                    models.MatchCandidate.tracklet_a == left,
+                    models.MatchCandidate.tracklet_b == right,
+                ),
+                and_(
+                    models.MatchCandidate.tracklet_a == right,
+                    models.MatchCandidate.tracklet_b == left,
+                ),
+            ),
+        ).update(
+            {
+                models.MatchCandidate.status: decision,
+                models.MatchCandidate.updated_at: now_vn_naive(),
+            },
+            synchronize_session=False,
+        )
+    return saved
+
+
+@app.put("/api/v1/batches/{batch_id}/decisions", tags=["Matching Review"])
+def put_match_decision(
+    batch_id: str,
+    req: schemas.MatchDecisionRequest,
+    request: Request,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    decision = _store_match_decision(
+        db, batch_id, req.tracklet_a, req.tracklet_b, req.decision, current_user.username
+    )
+    log_audit(
+        db,
+        action="SAVE_MATCH_DECISION",
+        user=current_user,
+        target_type="match_decision",
+        target_id=f"{batch_id}:{decision.tracklet_a}:{decision.tracklet_b}",
+        detail={"decision": decision.decision},
+        request=request,
+    )
+    db.commit()
+    return {
+        "status": "success",
+        "tracklet_a": decision.tracklet_a,
+        "tracklet_b": decision.tracklet_b,
+        "decision": decision.decision,
+    }
+
+
+@app.delete("/api/v1/batches/{batch_id}/decisions", tags=["Matching Review"])
+def delete_match_decision(
+    batch_id: str,
+    request: Request,
+    tracklet_a: str = Query(..., min_length=1, max_length=120),
+    tracklet_b: str = Query(..., min_length=1, max_length=120),
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    left, right = sorted((tracklet_a, tracklet_b))
+    decision = (
+        db.query(models.MatchDecision)
+        .filter(
+            models.MatchDecision.batch_id == batch_id,
+            models.MatchDecision.tracklet_a == left,
+            models.MatchDecision.tracklet_b == right,
+        )
+        .first()
+    )
+    if not decision:
+        raise HTTPException(status_code=404, detail="Không tìm thấy quyết định ghép.")
+    log_audit(
+        db,
+        action="DELETE_MATCH_DECISION",
+        user=current_user,
+        target_type="match_decision",
+        target_id=f"{batch_id}:{left}:{right}",
+        request=request,
+    )
+    db.delete(decision)
+    db.commit()
+    return {"status": "success", "deleted": True}
+
+
 @app.post("/api/v1/candidates/{candidate_id}/decide", tags=["Matching Review"])
 def decide_candidate(
     candidate_id: int,
@@ -1320,6 +2454,9 @@ def decide_candidate(
     if not cand:
         raise HTTPException(status_code=404, detail="Không tìm thấy cặp ứng viên")
 
+    _store_match_decision(
+        db, cand.batch_id, cand.tracklet_a, cand.tracklet_b, req.decision, current_user.username
+    )
     cand.status = req.decision
     batch = db.query(models.Batch).filter(models.Batch.batch_id == cand.batch_id).first()
     if batch:
@@ -1341,7 +2478,7 @@ def decide_candidate(
     )
     db.commit()
 
-    background_tasks.add_task(run_batch_matching_background, cand.batch_id)
+    background_tasks.add_task(_run_versioned_match_background, cand.batch_id)
     return {
         "status": "success",
         "candidate_id": cand.id,
@@ -1504,7 +2641,14 @@ def receive_feature(
             threshold=threshold,
         )
 
-        db.add(models.FeatureVector(cam_id=data.cam_id, vehicle_id=data.vehicle_id, embedding_data=data.embedding_data))
+        if data.embedding_data:
+            db.add(
+                models.FeatureVector(
+                    cam_id=data.cam_id,
+                    vehicle_id=data.vehicle_id,
+                    embedding_data=data.embedding_data,
+                )
+            )
         updated_rows = (
             db.query(models.Event)
             .filter(models.Event.vehicle_id == data.vehicle_id, models.Event.cam_id == data.cam_id)

@@ -6,7 +6,13 @@
 
 Thuật toán (giống bản đã đo trên CityFlow, IDF1 45–50):
  1. Cặp tracklet được xét khi: khác camera, cách nhau ≤ `max_gap_s` giây, qua hết các điều kiện phụ đang bật.
- 2. Điểm của cặp = cosine giữa 2 vector FastReID (đã chuẩn hóa).
+ 2. Điểm của cặp (`Matcher.similarity`):
+    - mode 'single': cosine giữa 2 vector của MỘT model Re-ID (`reid_model`, null = model đầu tiên trong JSON);
+    - mode 'hybrid' (docs/SPEC_reid_hybrid.md): mỗi cặp camera chọn model theo hướng nhìn (`views`):
+      cùng hướng → `hybrid.same_view`, khác hướng → `hybrid.cross_view`, có camera chưa rõ → `hybrid.unknown_view`.
+      Cosine gốc của model đó quy về thang chung s' = (s − thr_candidate) / (thr_auto − thr_candidate)
+      (1 = ngưỡng tự ghép, 0 = ngưỡng ứng viên của model), rồi ghép với thr_auto 1, thr_candidate 0,
+      ambiguous_margin = `hybrid.ambiguous_margin`. `score` / `min_score` khi đó là điểm trên thang chung.
  3. Ghép tham lam từ cặp điểm cao xuống: gộp 2 nhóm nếu trung bình cosine mọi cặp chéo ≥ `thr_auto`,
     mọi cặp chéo đều hợp lệ, và nhóm mới không có 2 tracklet cùng camera.
  4. Cặp có điểm trong [`thr_candidate`, `thr_auto`), hoặc vượt ngưỡng nhưng thua sát nút một cặp khác,
@@ -34,6 +40,13 @@ DEFAULTS = {
     'max_gap_s': 30,             # 2 tracklet cách nhau quá số giây này thì không xét
     'min_vector_crops': 1,       # bỏ vector tạo từ ít ảnh hơn số này
     'type': 'coarse',            # off | coarse | strict
+    'mode': 'single',            # single | hybrid
+    'reid_model': None,          # single: tên model embedding dùng để ghép (None = model đầu tiên trong JSON)
+    'views': {},                 # {CAM1: front, CAM2: rear}; thiếu = unknown
+    'hybrid': {'same_view': {'model': 'fastreid_sbs_r50ibn_veri', 'thr_auto': 0.55, 'thr_candidate': 0.40},
+               'cross_view': {'model': 'siglip2_base_p16_224', 'thr_auto': 0.90, 'thr_candidate': 0.81},
+               'unknown_view': 'same_view',     # camera chưa rõ hướng nhìn → chấm như cùng hướng (FastReID)
+               'ambiguous_margin': 0.4},        # trên thang chung
     'plate': {'enabled': False, 'min_conf': 0.80, 'max_diff': 1, 'bonus': 0.30},
     'color': {'enabled': False, 'min_conf': 0.70,
               'groups': [['white', 'silver', 'gray'], ['black'], ['red', 'orange', 'brown'], ['yellow'],
@@ -41,6 +54,7 @@ DEFAULTS = {
     'links': {'enabled': False, 'allow_overlap': True, 'routes': []},
     # routes: [{from: CAM_A, to: CAM_B, min_s: 5, max_s: 60, exit_edge: right, entry_edge: left, dwell_s: 30}, ...]
     # (đường qua camera trung gian A→B→C tự suy ra; dwell_s = thời gian tối đa xe ở trong khung camera giữa)
+    # allow_overlap: True | False | [[CAM_B, CAM_C], ...] (chỉ các cặp camera nhìn chung đoạn đường mới được cùng lúc thấy xe)
 }
 
 TWO_WHEEL = {'motorcycle'}
@@ -62,16 +76,50 @@ def load_tracklets(paths):
         assert d.get('schema_version') == '1.0', f'{p}: không phải JSON v1.0'
         cam, vid = d['video']['camera_id'], d['video']['video_id']
         for t in d['tracklets']:
-            e = next((x for x in t.get('embeddings') or []), None)
+            embs = t.get('embeddings') or []
+            e = embs[0] if embs else None
             TL.append({**{k: t.get(k) for k in ('tracklet_id', 'vehicle_type', 'color', 'color_conf', 'plate_text',
                                                  'plate_conf', 'entry_edge', 'exit_edge', 'crop_file', 'is_moving')},
                        'camera_id': cam, 'video_id': vid, 'src': str(p),
                        't_start': t['t_start'], 't_end': t['t_end'],
                        't0': datetime.fromisoformat(t['t_start']).timestamp(),
                        't1': datetime.fromisoformat(t['t_end']).timestamp(),
-                       'vec': np.asarray(e['vector'], np.float32) if e else None,
-                       'n_crops': e.get('n_crops', 0) if e else 0})
+                       'vecs': {x.get('model'): np.asarray(x['vector'], np.float32) for x in embs},
+                       'vec': np.asarray(e['vector'], np.float32) if e else None,   # embedding đầu; Matcher chọn theo reid_model
+                       'n_crops': e.get('n_crops', 0) if e else 0,
+                       'reid_model': e.get('model') if e else None})
     return TL
+
+
+def check_one_reid_model(TL, model):
+    """Chế độ single: mọi tracklet có vector phải có vector của `model`. Vector của 2 model khác nhau không so
+    cosine được với nhau: dừng thay vì ghép sai."""
+    other = sorted({(m, len(v)) for t in TL if t['vecs'] and model not in t['vecs'] for m, v in t['vecs'].items()}, key=str)
+    if other:
+        have = [len(t['vecs'][model]) for t in TL if model in t['vecs']]
+        desc = ', '.join(f'{m} ({d} chiều)' for m, d in ([(model, have[0])] if have else [(model, '?')]) + other)
+        raise ValueError(f'JSON dùng 2 model Re-ID khác nhau: {desc} – không ghép chung được')
+
+
+def check_hybrid_models(TL, models):
+    """Chế độ hybrid: tracklet có vector mà thiếu model cần dùng → dừng, báo tracklet và model thiếu."""
+    miss = [(t['tracklet_id'], m) for t in TL if t['vecs'] for m in models if m not in t['vecs']]
+    if miss:
+        ex = ', '.join(f'{tid} thiếu {m}' for tid, m in miss[:5])
+        raise ValueError(f'Chế độ Kết hợp cần vector {" và ".join(models)}: {len(miss)} chỗ thiếu ({ex}'
+                         f'{", …" if len(miss) > 5 else ""}). Chạy lại video với Re-ID Kết hợp, hoặc ghép bằng 1 model.')
+
+
+def scale(S, thr_auto, thr_candidate):
+    """Cosine gốc của 1 model → thang chung: thr_candidate → 0, thr_auto → 1."""
+    return (S - thr_candidate) / (thr_auto - thr_candidate)
+
+
+def view_side(va, vb, unknown_view='same_view'):
+    """Nhóm model/ngưỡng cho cặp camera có hướng nhìn va, vb (front | rear | unknown)."""
+    if 'unknown' in (va, vb):
+        return unknown_view
+    return 'same_view' if va == vb else 'cross_view'
 
 
 def _edit(a, b):
@@ -88,6 +136,14 @@ def _edit(a, b):
 class Matcher:
     def __init__(self, cfg=None):
         self.c = _merge(DEFAULTS, cfg or {})
+        if self.c['mode'] == 'hybrid':                                   # ghép trên thang chung (xem similarity)
+            if self.c['hybrid']['unknown_view'] not in ('same_view', 'cross_view'):
+                raise ValueError(f"hybrid.unknown_view không hợp lệ: {self.c['hybrid']['unknown_view']!r} (same_view | cross_view)")
+            self.c.update(thr_auto=1.0, thr_candidate=0.0, ambiguous_margin=self.c['hybrid']['ambiguous_margin'],
+                          score_scale='hybrid: score / min_score trên thang chung, 1 = thr_auto, 0 = thr_candidate '
+                                      'của model chấm cặp đó (hybrid.same_view / hybrid.cross_view)')
+        elif self.c['mode'] != 'single':
+            raise ValueError(f"matching.mode không hợp lệ: {self.c['mode']!r} (single | hybrid)")
         g = self.c['color']['groups']
         self.color_group = {col: i for i, grp in enumerate(g) for col in grp}
         self.routes = self._closure(self.c['links']['routes'])
@@ -147,8 +203,9 @@ class Matcher:
         L = self.c['links']
         if not L['enabled']:
             return True
-        if min(a['t1'], b['t1']) - max(a['t0'], b['t0']) > 0:          # 2 camera cùng thấy xe một lúc
-            return bool(L['allow_overlap']) and any({r['from'], r['to']} == {a['camera_id'], b['camera_id']} for r in self.routes)
+        if min(a['t1'], b['t1']) - max(a['t0'], b['t0']) > 0 and self._overlap_ok(a['camera_id'], b['camera_id']):
+            return True                                                 # 2 camera nhìn chung 1 đoạn: cùng lúc thấy xe
+        # các cặp khác: phải đúng chiều + đúng thời gian đi (gap có thể âm nếu 2 khung chạm nhau → đặt min_s âm)
         if a['t0'] > b['t0']:
             a, b = b, a                                                 # a đi trước
         gap = b['t0'] - a['t1']
@@ -160,6 +217,14 @@ class Matcher:
                     continue
                 return True
         return False
+
+    def _overlap_ok(self, ca, cb):
+        """allow_overlap: True = mọi cặp camera có đường nối (cách cũ); False = không cặp nào;
+        danh sách [[CAM2, CAM3], ...] = chỉ những cặp này nhìn chung một đoạn đường."""
+        ov = self.c['links']['allow_overlap']
+        if isinstance(ov, (list, tuple)):
+            return any({ca, cb} == set(p) for p in ov)
+        return bool(ov) and any({r['from'], r['to']} == {ca, cb} for r in self.routes)
 
     def pair_reason(self, a, b):
         """None nếu cặp hợp lệ, không thì lý do bị loại."""
@@ -178,24 +243,65 @@ class Matcher:
             return 'không có đường đi giữa 2 camera'
         return None
 
+    # ---------- điểm ----------
+    @staticmethod
+    def _cos(TL, has, model):
+        dim = next((len(t['vecs'][model]) for t, h in zip(TL, has) if h), 1)
+        V = np.stack([t['vecs'][model] if h else np.zeros(dim, np.float32) for t, h in zip(TL, has)]) if len(TL) else np.zeros((0, dim))
+        return V @ V.T
+
+    def similarity(self, TL):
+        """Cosine GỐC của từng cặp + ngưỡng gốc của model chấm cặp đó.
+        Trả về (S, has, AUTO, CAND). S[i, j] = NaN khi 1 trong 2 tracklet không có vector.
+        Chế độ single: AUTO = CAND = None (điểm đã ở đúng thang). Chế độ hybrid: AUTO / CAND là ma trận
+        thr_auto / thr_candidate của model chấm từng cặp; run() cộng điểm biển số vào cosine gốc rồi mới
+        quy về thang chung bằng `scale`."""
+        c, N = self.c, len(TL)
+        for t in TL:                                                     # tracklet tự tạo chỉ có 'vec' (selftest, code cũ)
+            if 'vecs' not in t:
+                t['vecs'] = {t.get('reid_model'): t['vec']} if t.get('vec') is not None else {}
+        has = np.array([bool(t['vecs']) and t['n_crops'] >= c['min_vector_crops'] for t in TL], bool)
+        AUTO = CAND = None
+        if c['mode'] == 'single':
+            first = next((t['vecs'] for t in TL if t['vecs']), None)
+            if first is not None:                                        # tên model có thể là None (tracklet tự tạo)
+                model = c['reid_model'] or next(iter(first))
+                check_one_reid_model(TL, model)
+                S = self._cos(TL, has, model)
+            else:
+                S = np.full((N, N), np.nan, np.float32)
+        else:
+            h = c['hybrid']; sides = ('same_view', 'cross_view')
+            check_hybrid_models([t for t, x in zip(TL, has) if x], list(dict.fromkeys(h[k]['model'] for k in sides)))
+            view = [c['views'].get(t['camera_id']) or 'unknown' for t in TL]
+            side = np.array([view_side(a, b, h['unknown_view']) for a in view for b in view], object).reshape(N, N)
+            S, AUTO, CAND = (np.zeros((N, N), np.float32) for _ in range(3))
+            for model in dict.fromkeys(h[k]['model'] for k in sides):
+                cos = self._cos(TL, has, model)
+                for k in sides:
+                    if h[k]['model'] == model:
+                        m = side == k
+                        S[m], AUTO[m], CAND[m] = cos[m], h[k]['thr_auto'], h[k]['thr_candidate']
+        S[~has, :] = np.nan; S[:, ~has] = np.nan                         # không có vector: chưa biết điểm
+        return S, has, AUTO, CAND
+
     # ---------- ghép ----------
     def run(self, TL, decisions=None):
         c, N = self.c, len(TL)
         ids = [t['tracklet_id'] for t in TL]; pos = {k: i for i, k in enumerate(ids)}
         cam = np.array([t['camera_id'] for t in TL])
-        has = np.array([t['vec'] is not None and t['n_crops'] >= c['min_vector_crops'] for t in TL])
-        dim = next((len(t['vec']) for t in TL if t['vec'] is not None), 1)
-        V = np.stack([t['vec'] if h else np.zeros(dim, np.float32) for t, h in zip(TL, has)]) if N else np.zeros((0, dim))
-        S = V @ V.T
-        S[~has, :] = np.nan; S[:, ~has] = np.nan                         # không có vector: chưa biết điểm
+        S, has, AUTO, CAND = self.similarity(TL)
         OK = np.zeros((N, N), bool); WHY = {}
         for i in range(N):
             for j in range(i + 1, N):
                 r = self.pair_reason(TL[i], TL[j])
                 OK[i, j] = OK[j, i] = r is None
-                if r is None and self._plate(TL[i], TL[j]) > 0:          # biển số chắc chắn giống: cộng điểm
-                    S[i, j] = S[j, i] = min(1.0, (S[i, j] if not np.isnan(S[i, j]) else c['thr_auto']) + c['plate']['bonus'])
+                if r is None and self._plate(TL[i], TL[j]) > 0:          # biển số chắc chắn giống: cộng vào cosine gốc
+                    base = S[i, j] if not np.isnan(S[i, j]) else (c['thr_auto'] if AUTO is None else AUTO[i, j])
+                    S[i, j] = S[j, i] = min(1.0, base + c['plate']['bonus'])
                     WHY[(i, j)] = 'biển số giống'
+        if AUTO is not None:                                             # hybrid: cosine gốc → thang chung
+            S = scale(S, AUTO, CAND)
         # quyết định của người kiểm tra
         must, cannot = [], set()
         for d in decisions or []:

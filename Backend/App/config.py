@@ -12,9 +12,11 @@ load_dotenv(APP_DIR / ".env")
 STATIC_DIR = APP_DIR / "static"
 CROPS_DIR = STATIC_DIR / "crops"
 UPLOADS_DIR = STATIC_DIR / "uploads"
+RAW_JSON_DIR = STATIC_DIR / "raw"
 
 CROPS_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+RAW_JSON_DIR.mkdir(parents=True, exist_ok=True)
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",

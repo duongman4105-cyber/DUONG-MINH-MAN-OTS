@@ -77,6 +77,17 @@ Hệ thống được tổ chức theo các nhóm thành phần sau:
 
 Dự án đang trong giai đoạn xây dựng và hoàn thiện. Các tính năng, hướng dẫn cài đặt và tài liệu kỹ thuật sẽ được bổ sung cùng với tiến độ phát triển.
 
+## Backend API v2.2.0
+
+Backend tạo các bảng phiên bản ROI/topology, embeddings, quyết định duyệt và lịch sử match khi khởi động; các cột mới trên bảng cũ được migrate tự động. Sao lưu MySQL trước lần nâng cấp đầu tiên.
+
+- ROI: `GET/POST /api/v1/cameras/{camera_id}/configs`; topology: `GET/POST /api/v1/sites/{site_id}/topologies`.
+- Tạo batch với `total_jobs` chính xác; có thể cung cấp `site_id` và `topology_version_id`. Batch chỉ được ghép khi số job và số job `done` đều bằng `total_jobs`.
+- Video gốc được giữ trong `Backend/App/static/uploads`; media Web yêu cầu JWT. Cài `ffprobe` và `ffmpeg` trên máy chủ để kiểm tra độ phân giải và trích khung hình đầu tiên.
+- Duyệt cặp qua `PUT/DELETE /api/v1/batches/{batch_id}/decisions`; chạy lại bằng `POST /api/v1/batches/{batch_id}/match`; xem lịch sử qua `GET /api/v1/batches/{batch_id}/match-runs`.
+- API chạy match nhận JSON tùy chọn `{"mode":"single|hybrid","reid_model":"...","plate_enabled":true}`; `single` là mặc định. Chế độ hybrid cần đủ vector FastReID 2048 chiều và SigLIP2 768 chiều theo cấu hình. Thiếu/lệch model trả HTTP 422; điểm hybrid lưu theo thang chuẩn hóa và có thể lớn hơn `1.0`.
+- Tùy chọn kích hoạt Kaggle cần Kaggle CLI, `kernel-metadata.json` trong thư mục notebook, và cấu hình `KAGGLE_USERNAME` + `KAGGLE_KEY` (hoặc `KAGGLE_API_TOKEN`), `KAGGLE_KERNEL_SLUG`, `KAGGLE_KERNEL_DIR` trong `Backend/.env`. Không đưa credentials vào source code hoặc database.
+
 ## Hướng dẫn phát triển
 
 ### Chạy Backend

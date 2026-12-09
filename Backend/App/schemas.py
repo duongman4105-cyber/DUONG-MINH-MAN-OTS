@@ -1,6 +1,6 @@
 import math
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class CameraCreate(BaseModel):
@@ -15,6 +15,67 @@ class BatchCreate(BaseModel):
     batch_id: Optional[str] = None
     name: Optional[str] = None
     total_jobs: int = Field(default=3, ge=1, le=20)
+    site_id: Optional[str] = Field(default=None, max_length=64)
+    topology_version_id: Optional[int] = Field(default=None, ge=1)
+
+
+class CameraConfigCreate(BaseModel):
+    view: Literal["front", "rear", "unknown"] = "unknown"
+    frame_width: int = Field(..., ge=1, le=32768)
+    frame_height: int = Field(..., ge=1, le=32768)
+    roi: Optional[List[tuple[float, float]]] = None
+
+    @field_validator("roi")
+    @classmethod
+    def validate_roi(cls, value):
+        if value is not None and len(value) < 3:
+            raise ValueError("ROI cần ít nhất 3 đỉnh hoặc để null để dùng toàn khung hình.")
+        if value is not None and not all(math.isfinite(coord) for point in value for coord in point):
+            raise ValueError("ROI không được chứa NaN hoặc Infinity.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_roi_frame_bounds(self):
+        if self.roi is not None and any(
+            x < 0 or y < 0 or x > self.frame_width or y > self.frame_height
+            for x, y in self.roi
+        ):
+            raise ValueError("Tọa độ ROI phải nằm trong kích thước khung hình.")
+        return self
+
+
+class TopologyRoute(BaseModel):
+    source: str = Field(..., alias="from", min_length=1, max_length=64)
+    target: str = Field(..., alias="to", min_length=1, max_length=64)
+    min_s: float
+    max_s: float
+
+    @model_validator(mode="after")
+    def validate_bounds(self):
+        if not math.isfinite(self.min_s) or not math.isfinite(self.max_s):
+            raise ValueError("Thời gian tuyến đường phải hữu hạn.")
+        if self.min_s > self.max_s:
+            raise ValueError("min_s không được lớn hơn max_s.")
+        return self
+
+    model_config = {"populate_by_name": True}
+
+
+class TopologyCreate(BaseModel):
+    routes: List[TopologyRoute] = Field(default_factory=list)
+    overlap: List[tuple[str, str]] = Field(default_factory=list)
+
+
+class MatchDecisionRequest(BaseModel):
+    tracklet_a: str = Field(..., min_length=1, max_length=120)
+    tracklet_b: str = Field(..., min_length=1, max_length=120)
+    decision: Literal["same", "different"]
+
+
+class MatchRunRequest(BaseModel):
+    mode: Literal["single", "hybrid"] = "single"
+    reid_model: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    plate_enabled: bool = True
 
 
 class JobNextRequest(BaseModel):
@@ -53,16 +114,15 @@ class FeatureData(BaseModel):
     cam_id: str
     vehicle_id: str
     plate_text: Optional[str] = None
-    embedding_data: List[float] = Field(..., description="Vector Re-ID 2048 chiều, chuẩn hóa L2")
+    embedding_data: List[float] = Field(..., description="Vector Re-ID có số chiều linh hoạt")
 
     @field_validator("embedding_data")
     @classmethod
-    def validate_vector_2048(cls, v: List[float]) -> List[float]:
-        if len(v) != 2048:
-            raise ValueError(f"Vector phải có đúng 2048 chiều, hiện tại nhận {len(v)} chiều.")
+    def validate_embedding(cls, v: List[float]) -> List[float]:
         if not all(math.isfinite(x) for x in v):
             raise ValueError("Vector chứa giá trị NaN hoặc Infinity không hợp lệ.")
-
+        if not v:
+            return v
         norm = math.sqrt(sum(x * x for x in v))
         if abs(norm - 1.0) > 1e-2:
             raise ValueError(f"Vector chưa được chuẩn hóa L2 (norm = {norm:.4f}, yêu cầu ≈ 1.0).")
