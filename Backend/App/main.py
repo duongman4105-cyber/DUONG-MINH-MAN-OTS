@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import tempfile
@@ -29,15 +30,18 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import and_, case, func, or_
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import models
 import schemas
 from auth import (
     create_access_token,
+    create_video_stream_token,
     ensure_default_admin,
     get_current_user,
     get_current_user_for_media,
+    get_current_user_for_video_stream,
     hash_password,
     log_audit,
     require_admin,
@@ -72,6 +76,8 @@ logger = logging.getLogger(__name__)
 MAX_CROPS_ZIP_BYTES = 100 * 1024 * 1024
 _versioned_match_locks = {}
 _versioned_match_locks_guard = threading.Lock()
+_stale_job_recovery_task: Optional[asyncio.Task] = None
+STALE_JOB_RECOVERY_INTERVAL_SEC = 60
 
 models.Base.metadata.create_all(bind=engine)
 migrate_v220_columns()
@@ -86,7 +92,8 @@ app = FastAPI(title="MTMCT Backend API", version="2.2.0")
 
 
 @app.on_event("startup")
-def recover_interrupted_batch_matches():
+async def recover_interrupted_batch_matches():
+    global _stale_job_recovery_task
     with SessionLocal() as db:
         interrupted_batches = (
             db.query(models.Batch)
@@ -102,6 +109,31 @@ def recover_interrupted_batch_matches():
             )
         if interrupted_batches:
             db.commit()
+    _stale_job_recovery_task = asyncio.create_task(_stale_job_recovery_loop())
+
+
+@app.on_event("shutdown")
+async def stop_stale_job_recovery():
+    if _stale_job_recovery_task is not None:
+        _stale_job_recovery_task.cancel()
+        try:
+            await _stale_job_recovery_task
+        except asyncio.CancelledError:
+            pass
+
+
+async def _stale_job_recovery_loop() -> None:
+    while True:
+        await asyncio.sleep(STALE_JOB_RECOVERY_INTERVAL_SEC)
+        with SessionLocal() as db:
+            try:
+                reclaimed = reclaim_stale_jobs(db)
+                if reclaimed:
+                    db.commit()
+                    logger.warning("Reclaimed %s stale processing job(s)", reclaimed)
+            except SQLAlchemyError:
+                db.rollback()
+                logger.exception("Could not reclaim stale processing jobs")
 
 
 app.add_middleware(
@@ -242,20 +274,35 @@ def _upsert_worker_heartbeat(
 
 def reclaim_stale_jobs(db: Session) -> int:
     cutoff = now_vn_naive() - timedelta(seconds=JOB_TIMEOUT_SEC)
-    stale_jobs = db.query(models.Job).filter(models.Job.status == "processing").all()
+    stale_jobs = (
+        db.query(models.Job)
+        .filter(
+            models.Job.status == "processing",
+            func.coalesce(
+                models.Job.last_heartbeat_at,
+                models.Job.started_at,
+                models.Job.updated_at,
+            )
+            < cutoff,
+        )
+        .with_for_update(skip_locked=True)
+        .all()
+    )
     reclaimed = 0
     for job in stale_jobs:
         last_ping = job.last_heartbeat_at or job.started_at or job.updated_at
         if last_ping and last_ping < cutoff:
-            job.retry_count = (job.retry_count or 0) + 1
             job.worker_id = None
             job.progress = None
-            if job.retry_count >= JOB_MAX_RETRIES:
+            job.started_at = None
+            job.last_heartbeat_at = None
+            if (job.retry_count or 0) >= JOB_MAX_RETRIES:
                 job.status = "failed"
                 job.error_message = (
                     f"Job bị treo quá {JOB_MAX_RETRIES} lần (quá {JOB_TIMEOUT_SEC}s không có heartbeat)"
                 )
             else:
+                job.retry_count = (job.retry_count or 0) + 1
                 job.status = "pending"
                 job.error_message = f"Tự trả về hàng chờ lần {job.retry_count} do worker mất tín hiệu"
             reclaimed += 1
@@ -1445,6 +1492,44 @@ def upload_video_job(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    batch_id_clean = _clean_optional_str(batch_id)
+    if not batch_id_clean:
+        video_file.file.close()
+        raise HTTPException(status_code=400, detail="Thiếu batch_id.")
+    batch = (
+        db.query(models.Batch)
+        .filter(models.Batch.batch_id == batch_id_clean)
+        .with_for_update()
+        .first()
+    )
+    if not batch:
+        video_file.file.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy batch.")
+    if batch.is_sealed or batch.match_status in (
+        "sealed",
+        "matching",
+        "matched",
+        "completed",
+        "done",
+    ):
+        video_file.file.close()
+        raise HTTPException(status_code=409, detail="Batch đã khóa hoặc đã ghép, không nhận thêm video.")
+
+    existing_jobs = (
+        db.query(models.Job)
+        .filter(models.Job.batch_id == batch_id_clean)
+        .all()
+    )
+    if len(existing_jobs) >= batch.total_jobs:
+        video_file.file.close()
+        raise HTTPException(status_code=409, detail="Batch đã đủ số job đã khai báo.")
+    cam_id_clean = camera_id.strip()
+    if cam_id_clean and any(
+        existing_job.camera_id == cam_id_clean for existing_job in existing_jobs
+    ):
+        video_file.file.close()
+        raise HTTPException(status_code=409, detail="Camera này đã có job trong batch.")
+
     ext = Path(video_file.filename or "").suffix.lower()
     if ext != ".mp4":
         video_file.file.close()
@@ -1480,46 +1565,6 @@ def upload_video_job(
             video_file.file.close()
             raise HTTPException(status_code=400, detail=f"Đã đạt giới hạn tối đa {MAX_CAMERAS} camera.")
         ensure_camera_exists(db, cam_id_clean)
-
-    batch_id_clean = _clean_optional_str(batch_id)
-    if batch_id_clean:
-        batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id_clean).first()
-        if batch and batch.is_sealed:
-            video_file.file.close()
-            raise HTTPException(status_code=409, detail="Batch đã khóa, không nhận thêm video.")
-        if batch:
-            existing_jobs = (
-                db.query(models.Job)
-                .filter(models.Job.batch_id == batch_id_clean)
-                .all()
-            )
-            if len(existing_jobs) >= batch.total_jobs:
-                video_file.file.close()
-                raise HTTPException(status_code=409, detail="Batch đã đủ số job đã khai báo.")
-            if any(existing_job.camera_id == cam_id_clean for existing_job in existing_jobs):
-                video_file.file.close()
-                raise HTTPException(status_code=409, detail="Camera này đã có job trong batch.")
-        if not batch:
-            batch = models.Batch(
-                batch_id=batch_id_clean,
-                name=batch_id_clean,
-                total_jobs=1,
-                is_sealed=False,
-                match_status="waiting",
-            )
-            db.add(batch)
-            db.flush()
-    else:
-        batch_id_clean = f"batch_{uuid.uuid4().hex[:8]}"
-        batch = models.Batch(
-            batch_id=batch_id_clean,
-            name=batch_id_clean,
-            total_jobs=1,
-            is_sealed=True,
-            match_status="waiting",
-        )
-        db.add(batch)
-        db.flush()
 
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     vid_id = _clean_optional_str(video_id) or f"vid_{cam_id_clean}_{uuid.uuid4().hex[:6]}"
@@ -1875,8 +1920,13 @@ def _video_for_media(video_id: str, db: Session) -> Path:
     if not job or not job.video_path:
         raise HTTPException(status_code=404, detail="Không tìm thấy video")
     path = _managed_file_to_delete(job.video_path, UPLOADS_DIR)
-    if not path or not path.is_file():
+    if not path:
         raise HTTPException(status_code=404, detail="File video không còn trên máy chủ")
+    if not path.exists() or not path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Video gốc đã quá hạn lưu trữ 7 ngày",
+        )
     return path
 
 
@@ -1886,10 +1936,10 @@ def get_video_first_frame(
     current_user: models.User = Depends(get_current_user_for_media),
     db: Session = Depends(get_db),
 ):
+    path = _video_for_media(video_id, db)
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HTTPException(status_code=503, detail="Máy chủ chưa cài ffmpeg.")
-    path = _video_for_media(video_id, db)
     try:
         result = subprocess.run(
             [
@@ -1918,11 +1968,25 @@ def get_video_first_frame(
     return Response(content=result.stdout, media_type="image/jpeg")
 
 
+@app.get("/api/v1/videos/{video_id}/stream-url", tags=["Protected Media"])
+def create_video_stream_url(
+    video_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _video_for_media(video_id, db)
+    token = create_video_stream_token(current_user, video_id)
+    return {
+        "stream_url": f"/api/v1/videos/{video_id}/stream?token={token}",
+        "expires_in": 300,
+    }
+
+
 @app.get("/api/v1/videos/{video_id}/stream", tags=["Protected Media"])
 def stream_video(
     video_id: str,
     request: Request,
-    current_user: models.User = Depends(get_current_user_for_media),
+    current_user: models.User = Depends(get_current_user_for_video_stream),
     db: Session = Depends(get_db),
 ):
     path = _video_for_media(video_id, db)
@@ -2016,7 +2080,7 @@ def fail_job(job_id: str, req: schemas.JobFailRequest, db: Session = Depends(get
     job.error_log = trimmed_log
     job.progress = None
 
-    if req.retryable and (job.retry_count or 0) + 1 < JOB_MAX_RETRIES:
+    if req.retryable and (job.retry_count or 0) < JOB_MAX_RETRIES:
         job.retry_count = (job.retry_count or 0) + 1
         job.status = "pending"
         job.worker_id = None

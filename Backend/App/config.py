@@ -47,7 +47,7 @@ MAX_PENDING_JOBS = int(os.getenv("MAX_PENDING_JOBS", "10"))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "2560"))
 
 HEARTBEAT_OFFLINE_SEC = int(os.getenv("HEARTBEAT_OFFLINE_SEC", "90"))
-JOB_TIMEOUT_SEC = int(os.getenv("JOB_TIMEOUT_SEC", "300"))
+JOB_TIMEOUT_SEC = int(os.getenv("JOB_TIMEOUT_SEC", "2700"))
 JOB_MAX_RETRIES = int(os.getenv("JOB_MAX_RETRIES", "3"))
 
 MATCH_THR_AUTO = float(os.getenv("MATCH_THR_AUTO", "0.55"))

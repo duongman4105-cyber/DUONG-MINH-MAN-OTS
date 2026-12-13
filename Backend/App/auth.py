@@ -3,7 +3,7 @@ from typing import Any, Dict, Optional
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -43,6 +43,18 @@ def create_access_token(user: models.User) -> str:
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 
+def create_video_stream_token(user: models.User, video_id: str) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user.id),
+        "scope": "video_stream",
+        "video_id": video_id,
+        "iat": now,
+        "exp": now + timedelta(minutes=5),
+    }
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
 def _decode_user_from_token(token: str, db: Session) -> models.User:
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
@@ -72,6 +84,31 @@ def get_current_user_for_media(
     raw_token = credentials.credentials if credentials and credentials.credentials else None
     if not raw_token:
         raise HTTPException(status_code=401, detail="Yêu cầu JWT để xem ảnh crop")
+    return _decode_user_from_token(raw_token, db)
+
+
+def get_current_user_for_video_stream(
+    video_id: str,
+    token: Optional[str] = Query(None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> models.User:
+    if token:
+        try:
+            payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+            if payload.get("scope") != "video_stream" or payload.get("video_id") != video_id:
+                raise ValueError("Invalid video stream token scope")
+            user_id = int(payload.get("sub"))
+        except (jwt.PyJWTError, TypeError, ValueError):
+            raise HTTPException(status_code=401, detail="Token xem video không hợp lệ hoặc đã hết hạn")
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        if not user or not user.is_active:
+            raise HTTPException(status_code=401, detail="Tài khoản không tồn tại hoặc đã bị khóa")
+        return user
+
+    raw_token = credentials.credentials if credentials and credentials.credentials else None
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="Yêu cầu JWT để xem video")
     return _decode_user_from_token(raw_token, db)
 
 

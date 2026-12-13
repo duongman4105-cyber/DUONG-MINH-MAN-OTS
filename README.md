@@ -83,7 +83,7 @@ Backend tạo các bảng phiên bản ROI/topology, embeddings, quyết định
 
 - ROI: `GET/POST /api/v1/cameras/{camera_id}/configs`; topology: `GET/POST /api/v1/sites/{site_id}/topologies`.
 - Tạo batch với `total_jobs` chính xác; có thể cung cấp `site_id` và `topology_version_id`. Batch chỉ được ghép khi số job và số job `done` đều bằng `total_jobs`.
-- Video gốc được giữ trong `Backend/App/static/uploads`; media Web yêu cầu JWT. Cài `ffprobe` và `ffmpeg` trên máy chủ để kiểm tra độ phân giải và trích khung hình đầu tiên.
+- Video gốc được giữ trong `Backend/App/static/uploads`; media Web yêu cầu JWT. Để dùng `<video src>`, lấy URL ký hạn 5 phút từ `GET /api/v1/videos/{video_id}/stream-url`. Nếu cronjob xóa video gốc sau 7 ngày, API media trả `404`. Cài `ffprobe` và `ffmpeg` trên máy chủ để kiểm tra độ phân giải và trích khung hình đầu tiên.
 - Duyệt cặp qua `PUT/DELETE /api/v1/batches/{batch_id}/decisions`; chạy lại bằng `POST /api/v1/batches/{batch_id}/match`; xem lịch sử qua `GET /api/v1/batches/{batch_id}/match-runs`.
 - API chạy match nhận JSON tùy chọn `{"mode":"single|hybrid","reid_model":"...","plate_enabled":true}`; `single` là mặc định. Chế độ hybrid cần đủ vector FastReID 2048 chiều và SigLIP2 768 chiều theo cấu hình. Thiếu/lệch model trả HTTP 422; điểm hybrid lưu theo thang chuẩn hóa và có thể lớn hơn `1.0`.
 - Tùy chọn kích hoạt Kaggle cần Kaggle CLI, `kernel-metadata.json` trong thư mục notebook, và cấu hình `KAGGLE_USERNAME` + `KAGGLE_KEY` (hoặc `KAGGLE_API_TOKEN`), `KAGGLE_KERNEL_SLUG`, `KAGGLE_KERNEL_DIR` trong `Backend/.env`. Không đưa credentials vào source code hoặc database.
@@ -118,7 +118,7 @@ VITE_API_URL=http://127.0.0.1:8000
 
 Vite chạy tại cổng `5173`; `CORS_ORIGINS` trong `Backend/App/.env` cần cho phép `http://localhost:5173` và `http://127.0.0.1:5173` (mẫu có sẵn trong `Backend/App/.env.example`). Nếu sửa `.env`, khởi động lại Backend để cấu hình có hiệu lực.
 
-Đăng nhập bằng tài khoản đã cấu hình ở Backend. Các thao tác tải video, tạo đợt video và thêm camera yêu cầu quyền admin.
+Đăng nhập bằng tài khoản đã cấu hình ở Backend. Người dùng đã đăng nhập có thể tạo/khóa batch, tải video và duyệt cặp; chỉ admin được quản lý user, cấu hình camera/topology và kích hoạt Kaggle. Job xử lý mất heartbeat được thu hồi định kỳ; mặc định timeout là 45 phút (`JOB_TIMEOUT_SEC`) và số lần thử tối đa cấu hình bằng `JOB_MAX_RETRIES`.
 
 ### Deploy Frontend lên Vercel
 
