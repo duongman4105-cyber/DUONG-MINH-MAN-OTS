@@ -122,7 +122,7 @@ Vite chạy tại cổng `5173`; `CORS_ORIGINS` trong `Backend/App/.env` cần c
 
 ### Deploy Frontend lên Vercel
 
-Chọn `Frontend` làm Root Directory; Vercel dùng `npm run build` và thư mục output `dist`. `Frontend/vercel.json` chuyển `/api/*` và `/health` sang VPS, đồng thời fallback các route giao diện về `index.html`. Khi dùng rewrite này, không đặt `VITE_API_URL` trên Vercel để trình duyệt gọi API cùng origin. VPS hiện dùng HTTP nên chỉ nên dùng để thử nghiệm; triển khai thật cần HTTPS. Upload video lớn không phù hợp proxy qua Vercel do giới hạn request body, nên cần API HTTPS riêng cho luồng tải video.
+Chọn `Frontend` làm Root Directory; Vercel dùng `npm run build` và thư mục output `dist`. Trong Project Settings → Environment Variables, đặt `VITE_API_URL=https://g310-mtmct-api.duckdns.org` cho cả Production và Preview rồi redeploy. Frontend gọi trực tiếp API HTTPS; `Frontend/vercel.json` chỉ fallback các đường dẫn giao diện về `index.html`. Backend phải cho phép origin `https://g310-mtmct.vercel.app` trong cấu hình CORS.
 
 ## Phạm vi và giới hạn
 
