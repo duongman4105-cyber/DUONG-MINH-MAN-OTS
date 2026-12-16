@@ -47,7 +47,9 @@ import {
   listCameraConfigs,
   listTopologies,
   request,
+  listMatchDecisions,
   runBatchMatch as runBatchMatchRequest,
+  saveMatchDecision,
   saveTopology,
   sealBatch as sealBatchRequest,
   triggerKaggle as triggerKaggleRequest,
@@ -93,6 +95,14 @@ function formatDate(value) {
 
 function formatCount(value) {
   return new Intl.NumberFormat("vi-VN").format(value || 0);
+}
+
+function mostCommonEventColor(events) {
+  const counts = new Map();
+  events.map((event) => event.color).filter(Boolean).forEach((color) => {
+    counts.set(color, (counts.get(color) || 0) + 1);
+  });
+  return Array.from(counts.entries()).sort((left, right) => right[1] - left[1])[0]?.[0] || null;
 }
 
 function formatToday() {
@@ -146,7 +156,7 @@ function StatusBadge({ status }) {
   return <span className={`status-badge status-${status || "unknown"}`}>{statusLabel(status)}</span>;
 }
 
-function EventImage({ path, token }) {
+function EventImage({ path, token, className = "event-thumb", alt = "Ảnh phương tiện được ghi nhận" }) {
   const [src, setSrc] = useState("");
 
   useEffect(() => {
@@ -174,9 +184,9 @@ function EventImage({ path, token }) {
   }, [path, token]);
 
   return src ? (
-    <img className="event-thumb" src={src} alt="Ảnh phương tiện được ghi nhận" />
+    <img className={className} src={src} alt={alt} />
   ) : (
-    <div className="event-thumb event-thumb-placeholder">
+    <div className={`${className} event-thumb-placeholder`}>
       <Video size={18} />
     </div>
   );
@@ -276,6 +286,7 @@ function App() {
   const [cameras, setCameras] = useState([]);
   const [events, setEvents] = useState([]);
   const [eventTotal, setEventTotal] = useState(0);
+  const [overviewStats, setOverviewStats] = useState(null);
   const [activeBatch, setActiveBatch] = useState(null);
   const [globalError, setGlobalError] = useState("");
   const [apiConnected, setApiConnected] = useState(null);
@@ -297,20 +308,27 @@ function App() {
   const [workerTriggering, setWorkerTriggering] = useState(false);
   const [workerCooldownUntil, setWorkerCooldownUntil] = useState(readWorkerCooldownUntil);
   const [workerCooldownSeconds, setWorkerCooldownSeconds] = useState(0);
+  const [pageRefreshKey, setPageRefreshKey] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [trajectorySeed, setTrajectorySeed] = useState({ batchId: "", globalId: "" });
 
   const loadData = useCallback(async (authToken) => {
     setRefreshing(true);
     setGlobalError("");
     try {
-      const [batchResult, cameraResult, eventResult] = await Promise.all([
+      const [batchResult, cameraResult, eventResult, statsResult] = await Promise.all([
         request("/api/v1/batches?limit=50", { token: authToken }),
         request("/api/v1/cameras", { token: authToken }),
-        request("/api/v1/events/search?limit=50", { token: authToken }),
+        request("/api/v1/events/search?limit=6&offset=0&sort=desc", { token: authToken }),
+        request("/api/v1/stats/overview", { token: authToken }),
       ]);
       setBatches(batchResult.data || []);
       setCameras(cameraResult.data || []);
       setEvents(eventResult.data || []);
       setEventTotal(eventResult.total || 0);
+      setOverviewStats(statsResult);
       setApiConnected(true);
     } catch (error) {
       setApiConnected(false);
@@ -436,14 +454,14 @@ function App() {
   }, [token, loadData]);
 
   const counts = useMemo(() => ({
-    finishedJobs: batches.reduce((total, batch) => total + (batch.done_jobs || 0), 0),
-    uploadedJobs: batches.reduce((total, batch) => total + (batch.uploaded_jobs || 0), 0),
-    runningJobs: batches.reduce(
+    finishedJobs: overviewStats?.done_jobs ?? batches.reduce((total, batch) => total + (batch.done_jobs || 0), 0),
+    uploadedJobs: overviewStats?.total_jobs ?? batches.reduce((total, batch) => total + (batch.uploaded_jobs || 0), 0),
+    runningJobs: overviewStats?.processing_jobs ?? batches.reduce(
       (total, batch) => total + Math.max((batch.uploaded_jobs || 0) - (batch.done_jobs || 0) - (batch.failed_jobs || 0), 0),
       0,
     ),
     activeCameras: cameras.filter((camera) => camera.status === "active").length,
-  }), [batches, cameras]);
+  }), [batches, cameras, overviewStats]);
 
   async function login(username, password) {
     const result = await request("/api/v1/auth/login", {
@@ -488,6 +506,7 @@ function App() {
       if (activeBatch && typeof activeBatch === "object") {
         await selectBatch(activeBatch.batch_id);
       }
+      setPageRefreshKey((current) => current + 1);
     }
   }
 
@@ -558,6 +577,12 @@ function App() {
     await refresh();
   }
 
+  async function deleteCamera(cameraId) {
+    await request(`/api/v1/cameras/${encodeURIComponent(cameraId)}`, { method: "DELETE", token });
+    notify(`Đã xóa camera ${cameraId}.`);
+    await refresh();
+  }
+
   async function selectBatch(batchId) {
     if (!batchId) {
       setActiveBatch(null);
@@ -572,7 +597,7 @@ function App() {
       const [result, runs, candidateResult] = await Promise.all([
         request(`/api/v1/batches/${encodedBatchId}`),
         request(`/api/v1/batches/${encodedBatchId}/match-runs`),
-        request(`/api/v1/batches/${encodedBatchId}/candidates`),
+        request(`/api/v1/batches/${encodedBatchId}/candidates?status=all`),
       ]);
       setActiveBatch(result);
       setMatchRuns(runs.data || []);
@@ -591,23 +616,34 @@ function App() {
     await loadData(token);
   }
 
-  async function decideCandidate(candidateId, decision, batchId) {
-    await request(`/api/v1/candidates/${candidateId}/decide`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision }),
+  async function decideCandidate(batchId, trackletA, trackletB, decision) {
+    await saveMatchDecision(batchId, {
+      tracklet_a: trackletA,
+      tracklet_b: trackletB,
+      decision,
     });
-    notify("Đã lưu quyết định duyệt cặp; hệ thống đang chạy đối chiếu lại.");
+    notify("Đã lưu quyết định. Có thể tiếp tục duyệt hoặc chạy ghép lại khi sẵn sàng.");
     await selectBatch(batchId);
   }
 
-  async function executeBatchMatch(batchId, mode) {
-    const result = await runBatchMatchRequest(batchId, mode);
-    notify(`Đã chạy ghép Batch ở chế độ ${mode}.`);
+  async function executeBatchMatch(batchId, options) {
+    const result = await runBatchMatchRequest(batchId, options);
+    notify(`Đã chạy ghép Batch ở chế độ ${options.mode}.`);
     await loadData(token);
     await selectBatch(batchId);
     setPage("batches");
     return result;
+  }
+
+  async function changePassword(oldPassword, newPassword) {
+    await request("/api/v1/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+      token,
+    });
+    notify("Đã đổi mật khẩu.");
+    setPasswordModalOpen(false);
   }
 
   async function triggerWorkerKaggle() {
@@ -721,6 +757,34 @@ function App() {
     || Boolean(workerStatus.online)
     || workerCooldownSeconds > 0
     || workerStatus.kaggle_state === "waiting_kaggle";
+  const pendingCandidateCount = Number(overviewStats?.pending_candidates || 0);
+  const failedJobCount = Number(overviewStats?.failed_jobs || 0);
+  const workerIsOffline = Boolean(workerStatus && !workerStatus.online);
+  const cameraLimitReached = Number(overviewStats?.total_cameras ?? cameras.length) >= 9;
+  const notificationItems = [
+    ...(pendingCandidateCount > 0 ? [{
+      key: "candidates",
+      title: `${formatCount(pendingCandidateCount)} cặp ứng viên đang chờ duyệt`,
+      target: "batches",
+      batchId: batches.find((batch) => batch.match_status === "done")?.batch_id,
+    }] : []),
+    ...(failedJobCount > 0 ? [{
+      key: "failed-jobs",
+      title: `${formatCount(failedJobCount)} video xử lý lỗi`,
+      target: "batches",
+      batchId: batches.find((batch) => Number(batch.failed_jobs || 0) > 0)?.batch_id,
+    }] : []),
+    ...(workerStatus || workerStatusError ? [{
+      key: "worker",
+      title: `AI Worker: ${workerStatus?.online ? "Online" : "Offline"}`,
+      target: "batches",
+    }] : []),
+    ...(cameraLimitReached ? [{
+      key: "camera-limit",
+      title: `Đã đăng ký ${overviewStats?.total_cameras ?? cameras.length}/10 camera`,
+      target: "cameras",
+    }] : []),
+  ];
 
   return (
     <div className="app-shell">
@@ -792,9 +856,46 @@ function App() {
           <div className="breadcrumb"><span>G3.10</span><ArrowRight size={14} /><strong>{visibleNavigation.find((item) => item.id === page)?.label || "Tổng quan"}</strong></div>
           <div className="topbar-actions">
             <span className="server-state"><span className={`live-dot ${apiConnected === false ? "live-dot-error" : ""}`} />{apiConnected === false ? "Không kết nối máy chủ" : apiConnected ? "Máy chủ trực tuyến" : "Đang kết nối"}</span>
-            <button aria-label="Làm mới dữ liệu" className={`icon-button ${refreshing ? "spin" : ""}`} onClick={refresh}><RefreshCw size={17} /></button>
-            <button aria-label="Thông báo" className="icon-button notification-button"><Bell size={18} /><i /></button>
-            <div className="topbar-avatar">{(user.full_name || user.username || "U").slice(0, 1).toUpperCase()}</div>
+            <button aria-label="Làm mới dữ liệu" className={`icon-button ${refreshing ? "spin" : ""}`} onClick={refresh} title="Làm mới"><RefreshCw size={17} /></button>
+            <div className="topbar-menu-anchor">
+              <button aria-label="Thông báo" aria-expanded={notificationsOpen} className="icon-button notification-button" onClick={() => {
+                setNotificationsOpen((open) => !open);
+                setProfileMenuOpen(false);
+              }} title="Thông báo">
+                <Bell size={18} />
+                {notificationItems.length > 0 && <span className="notification-count">{notificationItems.length}</span>}
+              </button>
+              {notificationsOpen && <div className="topbar-popover notification-popover">
+                <strong>Thông báo hệ thống</strong>
+                {notificationItems.length ? notificationItems.map((item) => (
+                  <button key={item.key} onClick={() => {
+                    if (item.batchId) selectBatch(item.batchId);
+                    setPage(item.target);
+                    setNotificationsOpen(false);
+                  }} type="button">
+                    <span>{item.title}</span><ArrowRight size={14} />
+                  </button>
+                )) : <p>Hiện không có cảnh báo.</p>}
+              </div>}
+            </div>
+            <div className="topbar-menu-anchor">
+              <button aria-label="Tài khoản" aria-expanded={profileMenuOpen} className="topbar-avatar" onClick={() => {
+                setProfileMenuOpen((open) => !open);
+                setNotificationsOpen(false);
+              }} type="button">
+                {(user.full_name || user.username || "U").slice(0, 1).toUpperCase()}
+              </button>
+              {profileMenuOpen && <div className="topbar-popover profile-popover">
+                <strong>{user.full_name || user.username}</strong>
+                <span>{user.username}</span>
+                <small>{user.role === "admin" ? "Quản trị viên" : "Người dùng"}</small>
+                <button onClick={() => {
+                  setProfileMenuOpen(false);
+                  setPasswordModalOpen(true);
+                }} type="button"><ShieldCheck size={14} /> Đổi mật khẩu</button>
+                <button onClick={logout} type="button"><LogOut size={14} /> Đăng xuất</button>
+              </div>}
+            </div>
           </div>
         </header>
 
@@ -814,8 +915,14 @@ function App() {
               events={events.slice(0, 6)}
               onOpenBatch={(batchId) => { selectBatch(batchId); setPage("batches"); }}
               onOpenBatches={() => setPage("batches")}
-              onOpenEvents={() => { setFilters(initialFilters); setPage("events"); }}
               onSearch={openEventSearch}
+              onTraceVehicle={(event) => {
+                setTrajectorySeed({
+                  batchId: event.batch_id || "",
+                  globalId: event.global_id || "",
+                });
+                setPage("events");
+              }}
               searchText={searchText}
               setSearchText={setSearchText}
               token={token}
@@ -838,36 +945,54 @@ function App() {
               candidates={candidates}
               onDeleteBatch={deleteBatch}
               onDecideCandidate={decideCandidate}
+              onExportDecisions={listMatchDecisions}
+              onTraceTrack={(batchId, globalId) => {
+                setTrajectorySeed({ batchId, globalId });
+                setPage("events");
+              }}
+              onUploadCancelled={() => notify("Đã hủy tải video")}
               token={token}
               refreshing={refreshing}
               user={user}
+              reloadKey={pageRefreshKey}
             />
           )}
           {page === "events" && (
-            <TrajectoryViewer batches={batches} cameras={cameras} initialPlateText={filters.plate_text} onViewVideo={openVideo} />
+            <TrajectoryViewer
+              batches={batches}
+              cameras={cameras}
+              initialPlateText={filters.plate_text}
+              initialBatchId={trajectorySeed.batchId}
+              initialGlobalId={trajectorySeed.globalId}
+              reloadKey={pageRefreshKey}
+              onViewVideo={openVideo}
+            />
           )}
           {page === "cameras" && (
-            <CamerasPage cameras={cameras} onCreate={createCamera} user={user} />
+            <CamerasPage cameras={cameras} onCreate={createCamera} onDelete={deleteCamera} user={user} />
           )}
           {page === "camera-config" && (
             <AdminRoute user={user} onRedirect={redirectFromAdmin}>
-              <CameraConfigurationPage batches={batches} cameras={cameras} />
+              <CameraConfigurationPage batches={batches} cameras={cameras} reloadKey={pageRefreshKey} />
             </AdminRoute>
           )}
           {page === "users" && (
             <AdminRoute user={user} onRedirect={redirectFromAdmin}>
-              <UsersPage onNotify={notify} />
+              <UsersPage onNotify={notify} user={user} reloadKey={pageRefreshKey} />
             </AdminRoute>
           )}
           {page === "audit" && (
             <AdminRoute user={user} onRedirect={redirectFromAdmin}>
-              <AuditPage />
+              <AuditPage reloadKey={pageRefreshKey} />
             </AdminRoute>
           )}
         </div>
       </main>
       {notice && <div className={`toast ${noticeError ? "toast-error" : ""}`}>{noticeError ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}{notice}</div>}
       {mobileNavOpen && <button aria-label="Đóng menu" className="mobile-backdrop" onClick={() => setMobileNavOpen(false)} />}
+      {passwordModalOpen && <Modal onClose={() => setPasswordModalOpen(false)} title="Đổi mật khẩu">
+        <ChangePasswordForm onSubmit={changePassword} />
+      </Modal>}
       {videoSource && <Modal title={`Video ${videoTitle}`} onClose={() => setVideoSource("")}>
         <div className="video-player-actions">
           {videoError && <div className="video-player-error"><AlertCircle size={15} />{videoError}</div>}
@@ -914,12 +1039,29 @@ function MetricCard({ label, value, note, icon: Icon, tone }) {
   );
 }
 
-function Overview({ batches, cameras, counts, eventTotal, events, onOpenBatch, onOpenBatches, onOpenEvents, onSearch, searchText, setSearchText, token }) {
+function vietnamShiftTitle(now = new Date()) {
+  const hour = Number(new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).format(now));
+  if (hour >= 5 && hour < 12) return "Ca sáng";
+  if (hour >= 12 && hour < 18) return "Ca chiều";
+  return "Ca tối";
+}
+
+function Overview({ batches, cameras, counts, eventTotal, events, onOpenBatch, onOpenBatches, onSearch, onTraceVehicle, searchText, setSearchText, token }) {
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
   return (
     <>
       <PageHeading
         eyebrow={formatToday()}
-        title="Ca sáng"
+        title={vietnamShiftTitle(now)}
         description="Theo dõi hoạt động camera và các sự kiện phương tiện trong hệ thống."
         actions={<button className="button button-secondary" onClick={() => window.print()}><ArrowDown size={16} /> Xuất báo cáo</button>}
       />
@@ -958,7 +1100,7 @@ function Overview({ batches, cameras, counts, eventTotal, events, onOpenBatch, o
         <section className="panel recent-panel">
           <div className="panel-heading">
             <div><span className="panel-kicker">CẬP NHẬT MỚI NHẤT</span><h2>Sự kiện phương tiện</h2></div>
-            <button className="text-button" onClick={onOpenEvents}>Xem tất cả <ArrowRight size={14} /></button>
+            <button className="text-button" onClick={() => setGalleryOpen(true)}>Xem tất cả <ArrowRight size={14} /></button>
           </div>
           {events.length ? (
             <div className="event-list">
@@ -996,15 +1138,146 @@ function Overview({ batches, cameras, counts, eventTotal, events, onOpenBatch, o
 
       <section className="workflow-strip">
         <div className="workflow-intro"><span className="workflow-icon"><Sparkles size={18} /></span><div><strong>Quy trình phân tích AI</strong><span>Giám sát trạng thái từng bước xử lý</span></div></div>
-        {["Tiếp nhận video", "Phát hiện phương tiện", "Đối chiếu đa camera"].map((item, index) => (
-          <div className="workflow-step" key={item}><span className={`step-number ${index === 2 ? "step-number-last" : ""}`}>{index < 2 ? <Check size={13} /> : "3"}</span><span>{item}</span>{index < 2 && <ArrowRight size={14} className="step-arrow" />}</div>
-        ))}
+        {["Tiếp nhận video", "Phát hiện phương tiện", "Đối chiếu đa camera"].map((item, index) => {
+          const matchingDone = index === 2 && batches.some((batch) => batch.match_status === "done");
+          const completed = index < 2 || matchingDone;
+          return (
+            <div className="workflow-step" key={item}>
+              <span className={`step-number ${index === 2 ? "step-number-last" : ""} ${matchingDone ? "step-number-complete" : ""}`}>
+                {completed ? <Check size={13} /> : "3"}
+              </span>
+              <span>{item}</span>
+              {index < 2 && <ArrowRight size={14} className="step-arrow" />}
+            </div>
+          );
+        })}
       </section>
+      {galleryOpen && <Modal onClose={() => setGalleryOpen(false)} title="Thư viện ảnh phương tiện" wide>
+        <VehicleGallery
+          onClose={() => setGalleryOpen(false)}
+          onTraceVehicle={(event) => {
+            setGalleryOpen(false);
+            onTraceVehicle(event);
+          }}
+          token={token}
+        />
+      </Modal>}
     </>
   );
 }
 
-function VideoUploadForm({ activeBatch, cameras, onSubmit }) {
+function VehicleGallery({ onClose, onTraceVehicle, token }) {
+  const [filters, setFilters] = useState({
+    batch_id: "",
+    cam_id: "",
+    vehicle_type: "",
+    color: "",
+    plate_text: "",
+  });
+  const [appliedFilters, setAppliedFilters] = useState(filters);
+  const [events, setEvents] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
+  const [selectedEvent, setSelectedEvent] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    const params = new URLSearchParams({
+      limit: "36",
+      offset: String(page * 36),
+      sort: "desc",
+    });
+    Object.entries(appliedFilters).forEach(([key, value]) => {
+      if (value.trim()) params.set(key, value.trim());
+    });
+    request(`/api/v1/events/search?${params.toString()}`)
+      .then((result) => {
+        if (!active) return;
+        setEvents(result.data || []);
+        setTotal(Number(result.total || 0));
+      })
+      .catch((loadError) => {
+        if (active) setError(loadError.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [appliedFilters, page]);
+
+  function applyFilters(event) {
+    event.preventDefault();
+    setPage(0);
+    setAppliedFilters({ ...filters });
+  }
+
+  return (
+    <div className="vehicle-gallery">
+      {selectedEvent ? (
+        <div className="gallery-lightbox">
+          <button className="button button-secondary button-small" onClick={() => setSelectedEvent(null)} type="button">← Quay lại thư viện</button>
+          <div className="gallery-lightbox-content">
+            <EventImage className="gallery-lightbox-image" path={selectedEvent.image_path} token={token} />
+            <div className="gallery-lightbox-details">
+              <strong>{selectedEvent.plate_text || "Chưa nhận diện biển số"}</strong>
+              <span>Global ID: {selectedEvent.global_id || "—"}</span>
+              <span>Batch: {selectedEvent.batch_id || "—"}</span>
+              <span>{selectedEvent.cam_name || selectedEvent.cam_id || "—"} · {selectedEvent.vehicle_type || "Phương tiện"}</span>
+              <span>{selectedEvent.color || "Chưa nhận diện màu"} · {formatDate(selectedEvent.timestamp)}</span>
+              <button
+                className="button button-primary"
+                disabled={!selectedEvent.batch_id || !selectedEvent.global_id}
+                onClick={() => onTraceVehicle(selectedEvent)}
+                type="button"
+              >
+                Xem lộ trình xe này
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <form className="gallery-filter-form" onSubmit={applyFilters}>
+            <label>Batch<input onChange={(event) => setFilters({ ...filters, batch_id: event.target.value })} value={filters.batch_id} /></label>
+            <label>Camera<input onChange={(event) => setFilters({ ...filters, cam_id: event.target.value })} value={filters.cam_id} /></label>
+            <label>Loại xe<input onChange={(event) => setFilters({ ...filters, vehicle_type: event.target.value })} value={filters.vehicle_type} /></label>
+            <label>Màu xe<input onChange={(event) => setFilters({ ...filters, color: event.target.value })} value={filters.color} /></label>
+            <label>Biển số<input onChange={(event) => setFilters({ ...filters, plate_text: event.target.value })} value={filters.plate_text} /></label>
+            <button className="button button-primary" type="submit"><Search size={14} /> Lọc</button>
+          </form>
+          {error && <div className="inline-error"><AlertCircle size={15} />{error}</div>}
+          {loading ? <div className="admin-loading"><LoaderCircle className="spin" size={18} /> Đang tải thư viện…</div> : (
+            <>
+              {events.length ? <div className="vehicle-gallery-grid">
+                {events.map((event) => (
+                  <button className="vehicle-gallery-card" key={event.event_id} onClick={() => setSelectedEvent(event)} type="button">
+                    <EventImage className="vehicle-gallery-image" path={event.image_path} token={token} />
+                    <strong>{event.plate_text || "Chưa nhận diện biển số"}</strong>
+                    <span>{event.cam_name || event.cam_id || "Camera"} · {event.color || "Chưa rõ màu"}</span>
+                    <small>{formatDate(event.timestamp)}</small>
+                  </button>
+                ))}
+              </div> : <EmptyState icon={Image} title="Chưa có ảnh phương tiện" description="Thử thay đổi bộ lọc hoặc xử lý thêm video." />}
+              <div className="gallery-pagination">
+                <span>{formatCount(total)} sự kiện</span>
+                <button className="button button-secondary button-small" disabled={page === 0} onClick={() => setPage((value) => value - 1)} type="button">Trước</button>
+                <span>Trang {page + 1}</span>
+                <button className="button button-secondary button-small" disabled={(page + 1) * 36 >= total} onClick={() => setPage((value) => value + 1)} type="button">Sau</button>
+              </div>
+            </>
+          )}
+        </>
+      )}
+      <div className="modal-actions"><button className="button button-secondary" onClick={onClose} type="button">Đóng</button></div>
+    </div>
+  );
+}
+
+function VideoUploadForm({ activeBatch, cameras, onSubmit, onUploadCancelled }) {
   const [file, setFile] = useState(null);
   const [cameraId, setCameraId] = useState("");
   const [startTime, setStartTime] = useState(getVietnamDatetimeLocal);
@@ -1100,8 +1373,14 @@ function VideoUploadForm({ activeBatch, cameras, onSubmit }) {
       setProgress(null);
       if (fileInput.current) fileInput.current.value = "";
     } catch (uploadError) {
-      setError(controller.signal.aborted ? "Đã hủy tải video." : uploadError.message);
-      if (controller.signal.aborted) setProgress(null);
+      if (controller.signal.aborted) {
+        setFile(null);
+        setProgress(null);
+        if (fileInput.current) fileInput.current.value = "";
+        onUploadCancelled?.();
+      } else {
+        setError(uploadError.message);
+      }
     } finally {
       abortController.current = null;
       setSubmitting(false);
@@ -1147,8 +1426,11 @@ function VideoUploadForm({ activeBatch, cameras, onSubmit }) {
         </div>}
       </fieldset>
       {progress && submitting && <div className="upload-progress">
-        <div><strong>Đang tải lên: {progress.percent}%</strong><span>{progress.loadedMB.toFixed(1)} / {progress.totalMB.toFixed(1)} MB</span></div>
-        <progress max="100" value={progress.percent} />
+        <div><strong>Đang tải lên</strong><span className="upload-progress-values">{progress.loadedMB.toFixed(1)} / {progress.totalMB.toFixed(1)} MB</span></div>
+        <div className="upload-progress-meter">
+          <progress aria-label="Tiến độ tải video" max="100" value={progress.percent} />
+          <output aria-live="polite" className="upload-progress-percent">{progress.percent}%</output>
+        </div>
       </div>}
       {error && <div className="inline-error"><AlertCircle size={15} />{error}</div>}
       {submitting ? (
@@ -1161,18 +1443,38 @@ function VideoUploadForm({ activeBatch, cameras, onSubmit }) {
   );
 }
 
-function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onClearBatch, onCreate, onDeleteBatch, onDecideCandidate, onOpenBatch, onRefresh, onRunMatch, onSeal, onUpload, onViewVideo, refreshing, token, user }) {
+function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onClearBatch, onCreate, onDeleteBatch, onDecideCandidate, onExportDecisions, onOpenBatch, onRefresh, onRunMatch, onSeal, onTraceTrack, onUpload, onUploadCancelled, onViewVideo, refreshing, token, user, reloadKey }) {
   const [batchName, setBatchName] = useState("");
   const [totalJobs, setTotalJobs] = useState(3);
   const [requestedBatchId, setRequestedBatchId] = useState("");
+  const [siteId, setSiteId] = useState("");
   const [formError, setFormError] = useState("");
   const [batchActionError, setBatchActionError] = useState("");
   const [creating, setCreating] = useState(false);
   const [sealing, setSealing] = useState(false);
-  const [matchMode, setMatchMode] = useState("single");
+  const [matchMode, setMatchMode] = useState("hybrid");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [matchOptions, setMatchOptions] = useState({
+    max_gap_s: 30,
+    mutual_enabled: true,
+    plate_enabled: false,
+    type_mode: "coarse",
+    same_view_thr_auto: 0.5,
+    same_view_thr_candidate: 0.4,
+    cross_view_thr_auto: 0.55,
+    cross_view_thr_candidate: 0.45,
+  });
   const [runningMatch, setRunningMatch] = useState(false);
   const [selectedMatchRunId, setSelectedMatchRunId] = useState(null);
-  const [decidingCandidateId, setDecidingCandidateId] = useState(null);
+  const [decidingCandidate, setDecidingCandidate] = useState(false);
+  const [resultTab, setResultTab] = useState("candidates");
+  const [candidateStatus, setCandidateStatus] = useState("pending");
+  const [candidateSearch, setCandidateSearch] = useState("");
+  const [selectedCandidateId, setSelectedCandidateId] = useState(null);
+  const [batchEvents, setBatchEvents] = useState([]);
+  const [batchEventsError, setBatchEventsError] = useState("");
+  const [trackletPage, setTrackletPage] = useState(0);
+  const [onlyMultiCamera, setOnlyMultiCamera] = useState(false);
   const currentBatchId = typeof activeBatch === "object" && activeBatch
     ? activeBatch.batch_id
     : activeBatch || "";
@@ -1197,18 +1499,160 @@ function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onC
     && currentBatch.jobs?.length === Number(currentBatch.total_jobs)
     && completedJobCount === Number(currentBatch.total_jobs)
     && currentBatch.match_status !== "matching";
+  const batchEventsByTracklet = useMemo(
+    () => new Map(batchEvents.map((event) => [event.vehicle_id, event])),
+    [batchEvents],
+  );
+  const filteredCandidates = useMemo(() => {
+    const search = candidateSearch.trim().toLowerCase();
+    return candidates.filter((candidate) => {
+      if (candidateStatus !== "all" && candidate.status !== candidateStatus) return false;
+      if (!search) return true;
+      const eventA = batchEventsByTracklet.get(candidate.tracklet_a);
+      const eventB = batchEventsByTracklet.get(candidate.tracklet_b);
+      return [
+        candidate.tracklet_a,
+        candidate.tracklet_b,
+        candidate.global_id_a,
+        candidate.global_id_b,
+        candidate.camera_a,
+        candidate.camera_b,
+        eventA?.global_id,
+        eventB?.global_id,
+      ].some((value) => String(value || "").toLowerCase().includes(search));
+    });
+  }, [candidates, candidateStatus, candidateSearch, batchEventsByTracklet]);
+  const selectedCandidate = filteredCandidates.find((candidate) => candidate.id === selectedCandidateId)
+    || filteredCandidates[0]
+    || null;
+  const runTracklets = useMemo(() => {
+    const groups = new Map();
+    (selectedMatchRun?.assignments || []).forEach((assignment) => {
+      const key = assignment.global_id || `tracklet:${assignment.tracklet_id}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          global_id: assignment.global_id || null,
+          tracklets: [],
+          camera_ids: new Set(),
+          events: [],
+          vehicle_type: assignment.vehicle_type || null,
+          plate_text: assignment.plate_text || null,
+          match_method: assignment.method || null,
+        });
+      }
+      const group = groups.get(key);
+      group.tracklets.push(assignment.tracklet_id);
+      const event = batchEventsByTracklet.get(assignment.tracklet_id);
+      if (event) {
+        if (event.cam_id) group.camera_ids.add(event.cam_id);
+        group.events.push(event);
+        group.vehicle_type ||= event.vehicle_type;
+        group.plate_text ||= event.plate_text;
+      }
+      group.match_method ||= assignment.method;
+    });
+    return Array.from(groups.values()).map((track) => ({
+      ...track,
+      camera_ids: Array.from(track.camera_ids).sort((left, right) => left.localeCompare(right, undefined, { numeric: true })),
+      camera_count: track.camera_ids.size,
+      color: mostCommonEventColor(track.events),
+      events: track.events.sort((left, right) => (
+        String(left.cam_id || "").localeCompare(String(right.cam_id || ""), undefined, { numeric: true })
+      )),
+    }));
+  }, [selectedMatchRun, batchEventsByTracklet]);
+  const visibleRunTracklets = onlyMultiCamera
+    ? runTracklets.filter((track) => track.camera_count > 1)
+    : runTracklets;
+  const trackletPageCount = Math.max(1, Math.ceil(visibleRunTracklets.length / 30));
+  const pageTracklets = visibleRunTracklets.slice(trackletPage * 30, (trackletPage + 1) * 30);
+
+  useEffect(() => {
+    if (!currentBatchId) {
+      setBatchEvents([]);
+      return undefined;
+    }
+    let active = true;
+    setBatchEventsError("");
+    async function loadBatchEvents() {
+      const collected = [];
+      let offset = 0;
+      let total = Infinity;
+      while (offset < total) {
+        const params = new URLSearchParams({
+          batch_id: currentBatchId,
+          limit: "200",
+          offset: String(offset),
+        });
+        const result = await request(`/api/v1/events/search?${params.toString()}`);
+        const rows = result.data || [];
+        collected.push(...rows);
+        total = Number(result.total || 0);
+        if (!rows.length) break;
+        offset += rows.length;
+      }
+      if (active) setBatchEvents(collected);
+    }
+    loadBatchEvents().catch((error) => {
+      if (active) setBatchEventsError(error.message);
+    });
+    return () => { active = false; };
+  }, [currentBatchId, reloadKey]);
 
   useEffect(() => {
     const defaultRun = matchRuns.find((run) => run.is_active) || matchRuns[0];
     setSelectedMatchRunId(defaultRun?.id ?? null);
   }, [currentBatchId, matchRuns]);
 
+  useEffect(() => {
+    setTrackletPage(0);
+  }, [selectedMatchRunId, onlyMultiCamera]);
+
+  useEffect(() => {
+    if (!filteredCandidates.some((candidate) => candidate.id === selectedCandidateId)) {
+      setSelectedCandidateId(filteredCandidates[0]?.id ?? null);
+    }
+  }, [filteredCandidates, selectedCandidateId]);
+
+  useEffect(() => {
+    if (!selectedCandidate || resultTab !== "candidates") return undefined;
+    function handleDecisionShortcut(event) {
+      if (event.target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName)) return;
+      const selectedIndex = filteredCandidates.findIndex((candidate) => candidate.id === selectedCandidate.id);
+      if (event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        saveCandidate(selectedCandidate, "same");
+      } else if (event.key.toLowerCase() === "d") {
+        event.preventDefault();
+        saveCandidate(selectedCandidate, "different");
+      } else if (event.key === "ArrowLeft" && selectedIndex > 0) {
+        event.preventDefault();
+        setSelectedCandidateId(filteredCandidates[selectedIndex - 1].id);
+      } else if (event.key === "ArrowRight" && selectedIndex < filteredCandidates.length - 1) {
+        event.preventDefault();
+        setSelectedCandidateId(filteredCandidates[selectedIndex + 1].id);
+      }
+    }
+    window.addEventListener("keydown", handleDecisionShortcut);
+    return () => window.removeEventListener("keydown", handleDecisionShortcut);
+  }, [selectedCandidate, resultTab, filteredCandidates]);
+
   async function runMatch() {
     if (!currentBatch || !canRunMatch) return;
     setRunningMatch(true);
     setBatchActionError("");
     try {
-      await onRunMatch(currentBatch.batch_id, matchMode);
+      await onRunMatch(currentBatch.batch_id, {
+        mode: matchMode,
+        max_gap_s: Number(matchOptions.max_gap_s),
+        mutual_enabled: matchOptions.mutual_enabled,
+        plate_enabled: matchOptions.plate_enabled,
+        type_mode: matchOptions.type_mode,
+        same_view_thr_auto: Number(matchOptions.same_view_thr_auto),
+        same_view_thr_candidate: Number(matchOptions.same_view_thr_candidate),
+        cross_view_thr_auto: Number(matchOptions.cross_view_thr_auto),
+        cross_view_thr_candidate: Number(matchOptions.cross_view_thr_candidate),
+      });
     } catch (error) {
       setBatchActionError(error.message);
     } finally {
@@ -1225,9 +1669,11 @@ function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onC
         name: batchName.trim(),
         total_jobs: Number(totalJobs),
         ...(requestedBatchId.trim() ? { batch_id: requestedBatchId.trim() } : {}),
+        ...(siteId.trim() ? { site_id: siteId.trim() } : {}),
       });
       setBatchName("");
       setRequestedBatchId("");
+      setSiteId("");
     } catch (error) {
       setFormError(error.message);
     } finally {
@@ -1253,6 +1699,66 @@ function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onC
       setSealing(false);
     }
   }
+
+  async function saveCandidate(candidate, decision) {
+    if (!currentBatch || decidingCandidate) return;
+    setDecidingCandidate(true);
+    setBatchActionError("");
+    try {
+      await onDecideCandidate(
+        currentBatch.batch_id,
+        candidate.tracklet_a,
+        candidate.tracklet_b,
+        decision,
+      );
+    } catch (error) {
+      setBatchActionError(error.message);
+    } finally {
+      setDecidingCandidate(false);
+    }
+  }
+
+  async function exportDecisions() {
+    if (!currentBatch) return;
+    setBatchActionError("");
+    try {
+      const result = await onExportDecisions(currentBatch.batch_id);
+      const rows = result.data || [];
+      const columns = ["id", "tracklet_a", "tracklet_b", "decision", "decided_by", "updated_at"];
+      const csvCell = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+      const csv = [
+        columns.join(","),
+        ...rows.map((row) => columns.map((column) => csvCell(row[column])).join(",")),
+      ].join("\r\n");
+      const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${currentBatch.batch_id}-decisions.csv`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (error) {
+      setBatchActionError(error.message);
+    }
+  }
+
+  const selectedCandidateEventA = selectedCandidate
+    ? batchEventsByTracklet.get(selectedCandidate.tracklet_a)
+    : null;
+  const selectedCandidateEventB = selectedCandidate
+    ? batchEventsByTracklet.get(selectedCandidate.tracklet_b)
+    : null;
+  const selectedCandidateCameraA = selectedCandidate?.camera_a || selectedCandidateEventA?.cam_id || "";
+  const selectedCandidateCameraB = selectedCandidate?.camera_b || selectedCandidateEventB?.cam_id || "";
+  const selectedCandidateVideoA = currentBatch?.jobs?.find((job) => job.camera_id === selectedCandidateCameraA);
+  const selectedCandidateVideoB = currentBatch?.jobs?.find((job) => job.camera_id === selectedCandidateCameraB);
+  const runSummary = selectedMatchRun?.summary || {};
+  const runTrackletCount = runSummary.tracklets ?? selectedMatchRun?.assignments?.length ?? 0;
+  const runVehicleCount = runSummary.xe ?? runSummary.vehicles ?? runTracklets.length;
+  const multiCameraCount = runSummary.xe_qua_nhieu_camera
+    ?? runSummary.vehicles_multi_camera
+    ?? runTracklets.filter((track) => track.camera_count > 1).length;
+  const mutualPairCount = runSummary.cap_chon_nhau ?? runSummary.mutual_pairs ?? 0;
+  const candidatePairCount = runSummary.ung_vien ?? runSummary.candidates ?? candidates.length;
 
   return (
     <>
@@ -1280,6 +1786,9 @@ function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onC
                 <input onChange={(event) => setRequestedBatchId(event.target.value)} placeholder="Tự sinh nếu để trống" value={requestedBatchId} />
               </label>
             </div>
+            <label>Site ID (tùy chọn)
+              <input onChange={(event) => setSiteId(event.target.value)} placeholder="Nhập mã địa điểm" value={siteId} />
+            </label>
             {formError && <div className="inline-error"><AlertCircle size={15} />{formError}</div>}
             <button className="button button-primary button-wide" disabled={creating || !batchName.trim() || Number(totalJobs) < 1 || !Number.isInteger(Number(totalJobs))} type="submit">
               {creating ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />}
@@ -1331,7 +1840,7 @@ function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onC
             <div><span className="panel-kicker">BƯỚC 2</span><h2>Tải video vào Batch</h2></div>
             <span className="soft-icon"><Upload size={17} /></span>
           </div>
-          <VideoUploadForm activeBatch={currentBatch} cameras={cameras} onSubmit={onUpload} />
+          <VideoUploadForm activeBatch={currentBatch} cameras={cameras} onSubmit={onUpload} onUploadCancelled={onUploadCancelled} />
         </section>
 
         <section className="panel batch-table-panel">
@@ -1382,10 +1891,16 @@ function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onC
             </div>
             {formError && <div className="inline-error"><AlertCircle size={15} />{formError}</div>}
             <div className="detail-meta"><span>Mã đợt <strong>{activeBatch.batch_id}</strong></span><StatusBadge status={activeBatch.match_status} /><span>{activeBatch.jobs?.length || 0} video</span></div>
+            {(activeBatch.jobs?.some((job) => job.start_time_source === "estimated") || !activeBatch.topology_version_id) && (
+              <div className="batch-warning">
+                {activeBatch.jobs?.some((job) => job.start_time_source === "estimated") && <span>Có video sử dụng giờ bắt đầu ước tính.</span>}
+                {!activeBatch.topology_version_id && <span>Batch chưa gắn cấu hình Topology.</span>}
+              </div>
+            )}
             {activeBatch.jobs?.length ? (
               <div className="table-scroll">
-                <table><thead><tr><th>Video</th><th>camera_id</th><th>start_time</th><th>status</th><th>Tiến độ</th><th>retry_count</th><th>error_message</th></tr></thead>
-                  <tbody>{activeBatch.jobs.map((job) => <tr key={job.job_id}><td><button className="table-link" onClick={() => onViewVideo(job.video_id)}>{job.video_id}</button><span className="table-subtext">{job.job_id}</span></td><td>{job.camera_id}</td><td>{formatDate(job.start_time)}</td><td><StatusBadge status={job.status} /></td><td>{job.progress == null ? "—" : `${job.progress}%`}</td><td>{job.retry_count ?? 0}</td><td className="job-error-cell">{job.error_message || "—"}</td></tr>)}</tbody>
+                <table><thead><tr><th>Video</th><th>Camera</th><th>Giờ bắt đầu</th><th>Trạng thái</th><th>Tiến độ</th><th>Thử lại</th><th>Thông báo lỗi</th></tr></thead>
+                  <tbody>{activeBatch.jobs.map((job) => <tr key={job.job_id}><td><button className="table-link" onClick={() => onViewVideo(job.video_id)}>{job.video_id}</button><span className="table-subtext">{job.job_id}</span></td><td>{job.camera_id}</td><td>{formatDate(job.start_time)}{job.start_time_source === "estimated" && <span className="table-subtext">Giờ ước tính</span>}</td><td><StatusBadge status={job.status} /></td><td>{job.progress == null ? "—" : `${job.progress}%`}</td><td>{job.retry_count ?? 0}</td><td className="job-error-cell">{job.error_message || "—"}</td></tr>)}</tbody>
                 </table>
               </div>
             ) : <EmptyState icon={Video} title="Chưa có video trong đợt" description="Tải video lên và nhập đúng mã đợt để thêm vào đây." />}
@@ -1395,20 +1910,47 @@ function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onC
                 <span className="soft-icon soft-icon-violet"><Activity size={17} /></span>
               </div>
               {user.role === "admin" ? (
-                <div className="match-run-controls">
-                  <label>Chế độ ghép
-                    <select onChange={(event) => setMatchMode(event.target.value)} value={matchMode}>
-                      <option value="single">Single</option>
-                      <option value="hybrid">Hybrid</option>
-                    </select>
-                  </label>
-                  <button className="button button-primary" disabled={!canRunMatch || runningMatch} onClick={runMatch} type="button">
-                    {runningMatch ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
-                    {runningMatch ? "Đang chạy ghép…" : "Chạy ghép Batch"}
+                <>
+                  <div className="match-run-controls">
+                    <label>Chế độ ghép
+                      <select onChange={(event) => setMatchMode(event.target.value)} value={matchMode}>
+                        <option value="hybrid">Hybrid (Engine 0.3.3 — Khuyên dùng)</option>
+                        <option value="single">Single (1 model)</option>
+                      </select>
+                    </label>
+                    <button className="button button-primary" disabled={!canRunMatch || runningMatch} onClick={runMatch} type="button">
+                      {runningMatch ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
+                      {runningMatch ? "Đang chạy ghép…" : "Chạy ghép Batch"}
+                    </button>
+                    {!canRunMatch && <span className="match-run-hint">Cần đủ video và tất cả Job ở trạng thái hoàn tất trước khi chạy ghép.</span>}
+                  </div>
+                  <button className="text-button advanced-toggle" onClick={() => setAdvancedOpen((open) => !open)} type="button">
+                    {advancedOpen ? "−" : "+"} {advancedOpen ? "Ẩn" : "Thông số nâng cao"}
                   </button>
-                  {!canRunMatch && <span className="match-run-hint">Cần đủ total_jobs và tất cả Job ở trạng thái done; không thể chạy khi Batch đang ghép.</span>}
-                </div>
-              ) : <div className="match-run-hint">Chỉ admin được khởi chạy match-run; bạn vẫn có thể xem lịch sử và duyệt cặp ứng viên.</div>}
+                  {advancedOpen && <div className="match-advanced-grid">
+                    <label>Khoảng cách tối đa (giây)
+                      <input max="600" min="1" onChange={(event) => setMatchOptions({ ...matchOptions, max_gap_s: Number(event.target.value) || 30 })} type="number" value={matchOptions.max_gap_s} />
+                    </label>
+                    <label>Loại xe khi ghép
+                      <select onChange={(event) => setMatchOptions({ ...matchOptions, type_mode: event.target.value })} value={matchOptions.type_mode}>
+                        <option value="coarse">Coarse</option><option value="strict">Strict</option><option value="off">Tắt</option>
+                      </select>
+                    </label>
+                    <label className="match-checkbox"><input checked={matchOptions.mutual_enabled} onChange={(event) => setMatchOptions({ ...matchOptions, mutual_enabled: event.target.checked })} type="checkbox" /> Bật luật Chọn nhau</label>
+                    <label className="match-checkbox"><input checked={matchOptions.plate_enabled} onChange={(event) => setMatchOptions({ ...matchOptions, plate_enabled: event.target.checked })} type="checkbox" /> Ghép bằng biển số</label>
+                    {[
+                      ["same_view_thr_auto", "same_view · tự động", 0.5],
+                      ["same_view_thr_candidate", "same_view · ứng viên", 0.4],
+                      ["cross_view_thr_auto", "cross_view · tự động", 0.55],
+                      ["cross_view_thr_candidate", "cross_view · ứng viên", 0.45],
+                    ].map(([key, label]) => (
+                      <label key={key}>{label}
+                        <input max="1" min="0" onChange={(event) => setMatchOptions({ ...matchOptions, [key]: Number(event.target.value) || 0 })} step="0.01" type="number" value={matchOptions[key]} />
+                      </label>
+                    ))}
+                  </div>}
+                </>
+              ) : <div className="match-run-hint">Chỉ Quản trị viên có quyền chạy ghép lại.</div>}
             </section>
             <section className="match-review-section">
               <div className="panel-heading">
@@ -1444,61 +1986,125 @@ function BatchesPage({ activeBatch, batches, cameras, candidates, matchRuns, onC
                   <small className="match-run-trajectory-note">Trajectory Viewer luôn hiển thị lộ trình theo match-run đang active</small>
                 )}
                 <div className="match-run-summary">
-                  <span>{selectedMatchRun.summary?.tracklets ?? 0} tracklet</span>
-                  <span>{selectedMatchRun.summary?.xe ?? selectedMatchRun.assignments?.length ?? 0} phương tiện</span>
-                  <span>{selectedMatchRun.summary?.ung_vien ?? 0} cặp ứng viên</span>
+                  <span><strong>{formatCount(runTrackletCount)}</strong>Tracklet</span>
+                  <span><strong>{formatCount(runVehicleCount)}</strong>Phương tiện</span>
+                  <span><strong>{formatCount(multiCameraCount)}</strong>Xe qua nhiều camera</span>
+                  <span><strong>{formatCount(mutualPairCount)}</strong>Cặp chọn nhau</span>
+                  <span><strong>{formatCount(candidatePairCount)}</strong>Cặp ứng viên</span>
                 </div>
-                {selectedMatchRun.assignments?.length ? <div className="table-scroll">
-                  <table className="match-assignment-table">
-                    <thead><tr><th>Tracklet</th><th>Global ID</th><th>Loại xe</th><th>Biển số</th><th>Điểm ghép</th><th>Phương thức</th></tr></thead>
-                    <tbody>{selectedMatchRun.assignments.map((assignment) => (
-                      <tr key={assignment.tracklet_id}>
-                        <td>{assignment.tracklet_id}</td>
-                        <td>{assignment.global_id || "—"}</td>
-                        <td>{assignment.vehicle_type || "—"}</td>
-                        <td>{assignment.plate_text || "Chưa nhận diện"}</td>
-                        <td>{assignment.min_score == null ? "—" : Number(assignment.min_score).toFixed(2)}</td>
-                        <td>{assignment.method || "—"}</td>
-                      </tr>
-                    ))}</tbody>
-                  </table>
-                </div> : <div className="match-run-hint">Run này không có assignment để hiển thị.</div>}
+                <div className="match-result-tabs" role="tablist">
+                  <button aria-selected={resultTab === "candidates"} className={resultTab === "candidates" ? "match-result-tab active" : "match-result-tab"} onClick={() => setResultTab("candidates")} role="tab" type="button">Duyệt ứng viên</button>
+                  <button aria-selected={resultTab === "tracklets"} className={resultTab === "tracklets" ? "match-result-tab active" : "match-result-tab"} onClick={() => setResultTab("tracklets")} role="tab" type="button">Danh sách Tracklet</button>
+                </div>
+                {resultTab === "candidates" ? (
+                  <div className="candidate-review-workspace">
+                    <div className="candidate-toolbar">
+                      <label>Trạng thái
+                        <select onChange={(event) => setCandidateStatus(event.target.value)} value={candidateStatus}>
+                          <option value="pending">Chờ duyệt</option><option value="same">Cùng xe</option><option value="different">Khác xe</option><option value="all">Tất cả</option>
+                        </select>
+                      </label>
+                      <label>Tìm Global ID / Camera
+                        <input onChange={(event) => setCandidateSearch(event.target.value)} placeholder="Global ID hoặc CAM..." value={candidateSearch} />
+                      </label>
+                      <button className="button button-secondary button-small" disabled={decidingCandidate} onClick={exportDecisions} type="button">Xuất decisions.csv</button>
+                      {user.role === "admin" && <button className="button button-primary button-small" disabled={!canRunMatch || runningMatch} onClick={runMatch} type="button">
+                        {runningMatch ? "Đang chạy…" : "Áp quyết định & Chạy ghép lại"}
+                      </button>}
+                    </div>
+                    {batchEventsError && <div className="inline-error"><AlertCircle size={14} />{batchEventsError}</div>}
+                    {selectedCandidate && (
+                      <div className="candidate-compare">
+                        {[{
+                          tracklet: selectedCandidate.tracklet_a,
+                          camera: selectedCandidateCameraA,
+                          globalId: selectedCandidate.global_id_a || selectedCandidateEventA?.global_id,
+                          crop: selectedCandidate.crop_a || selectedCandidateEventA?.image_path,
+                          event: selectedCandidateEventA,
+                          video: selectedCandidateVideoA,
+                          side: "A",
+                        }, {
+                          tracklet: selectedCandidate.tracklet_b,
+                          camera: selectedCandidateCameraB,
+                          globalId: selectedCandidate.global_id_b || selectedCandidateEventB?.global_id,
+                          crop: selectedCandidate.crop_b || selectedCandidateEventB?.image_path,
+                          event: selectedCandidateEventB,
+                          video: selectedCandidateVideoB,
+                          side: "B",
+                        }].map((item) => (
+                          <article className="candidate-compare-side" key={item.side}>
+                            <div className="candidate-side-title"><strong>{item.side} · {item.tracklet}</strong><span>{item.camera || "Camera chưa rõ"}</span></div>
+                            <EventImage className="candidate-large-crop" path={item.crop} token={token} />
+                            <div className="candidate-side-meta">
+                              <span>Global ID: {item.globalId || "—"}</span>
+                              <span>{item.event?.color || "Chưa rõ màu"} · {item.event?.vehicle_type || "Chưa phân loại"}</span>
+                              <span>Biển số: {item.event?.plate_text || "Chưa nhận diện"}</span>
+                            </div>
+                            <button className="button button-secondary button-small" disabled={!item.video?.video_id} onClick={() => item.video?.video_id && onViewVideo(item.video.video_id)} type="button"><Video size={13} /> Xem video {item.side}</button>
+                          </article>
+                        ))}
+                        <div className="candidate-compare-score">
+                          <strong>Điểm {selectedCandidate.score == null ? "—" : Number(selectedCandidate.score).toFixed(3)}</strong>
+                          <span>Độ lệch {selectedCandidate.gap_s == null ? "—" : `${Number(selectedCandidate.gap_s).toFixed(1)} giây`}</span>
+                          <span>{selectedCandidate.kind || "Cặp ứng viên"}</span>
+                          <StatusBadge status={selectedCandidate.status} />
+                          <div>
+                            <button className="button button-primary button-small" disabled={decidingCandidate} onClick={() => saveCandidate(selectedCandidate, "same")} type="button">Cùng xe (A)</button>
+                            <button className="button button-secondary button-small" disabled={decidingCandidate} onClick={() => saveCandidate(selectedCandidate, "different")} type="button">Khác xe (D)</button>
+                          </div>
+                          <small>Dùng phím A / D để quyết định, ← / → để chuyển cặp.</small>
+                        </div>
+                      </div>
+                    )}
+                    {filteredCandidates.length ? <div className="candidate-review-list">
+                      {filteredCandidates.map((candidate) => (
+                        <button
+                          className={candidate.id === selectedCandidate?.id ? "candidate-select-card selected" : "candidate-select-card"}
+                          key={candidate.id}
+                          onClick={() => setSelectedCandidateId(candidate.id)}
+                          type="button"
+                        >
+                          <span><strong>{candidate.tracklet_a}</strong><small>{candidate.camera_a || "Camera A"}</small></span>
+                          <ArrowRight size={14} />
+                          <span><strong>{candidate.tracklet_b}</strong><small>{candidate.camera_b || "Camera B"}</small></span>
+                          <span>{candidate.score == null ? "—" : Number(candidate.score).toFixed(2)} · {candidate.gap_s == null ? "—" : `${Number(candidate.gap_s).toFixed(0)}s`}</span>
+                          <StatusBadge status={candidate.status} />
+                        </button>
+                      ))}
+                    </div> : <EmptyState icon={CheckCircle2} title="Không có cặp phù hợp" description="Đổi bộ lọc trạng thái hoặc từ khóa tìm kiếm." />}
+                  </div>
+                ) : (
+                  <div className="run-tracklet-panel">
+                    <label className="tracklet-multicam-toggle">
+                      <input checked={onlyMultiCamera} onChange={(event) => setOnlyMultiCamera(event.target.checked)} type="checkbox" />
+                      Chỉ hiện xe qua nhiều camera
+                    </label>
+                    {batchEventsError && <div className="inline-error"><AlertCircle size={14} />{batchEventsError}</div>}
+                    {pageTracklets.length ? <div className="table-scroll">
+                      <table className="run-tracklet-table">
+                        <thead><tr><th>Global ID</th><th>Tracklet</th><th>Loại xe / Biển số</th><th>Màu xe</th><th>Camera</th><th>Cách ghép</th><th>Ảnh crop CAM1 → CAM2</th></tr></thead>
+                        <tbody>{pageTracklets.map((track) => (
+                          <tr key={track.global_id || track.tracklets[0]}>
+                            <td><button className="table-link" disabled={!track.global_id} onClick={() => onTraceTrack(currentBatchId, track.global_id)} type="button">{track.global_id || "—"}</button></td>
+                            <td>{track.tracklets.join(", ")}</td>
+                            <td>{track.vehicle_type || "—"}<span className="table-subtext">{track.plate_text || "Chưa nhận diện"}</span></td>
+                            <td>{track.color || "Chưa nhận diện"}</td>
+                            <td>{track.camera_count} · {track.camera_ids.join(" → ") || "—"}</td>
+                            <td>{track.match_method || "—"}</td>
+                            <td><div className="tracklet-crop-strip">{track.events.slice(0, 5).map((event) => <div key={event.event_id}><EventImage path={event.image_path} token={token} /><small>{event.cam_id}</small></div>)}</div></td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    </div> : <EmptyState icon={Car} title="Không có tracklet" description="Run này chưa có assignment phù hợp với bộ lọc." />}
+                    <div className="gallery-pagination">
+                      <span>{visibleRunTracklets.length} phương tiện · 30 dòng/trang</span>
+                      <button className="button button-secondary button-small" disabled={trackletPage === 0} onClick={() => setTrackletPage((value) => value - 1)} type="button">Trước</button>
+                      <span>Trang {trackletPage + 1}/{trackletPageCount}</span>
+                      <button className="button button-secondary button-small" disabled={trackletPage + 1 >= trackletPageCount} onClick={() => setTrackletPage((value) => value + 1)} type="button">Sau</button>
+                    </div>
+                  </div>
+                )}
               </div>}
-            </section>
-            <section className="match-review-section">
-              <div className="panel-heading">
-                <div><span className="panel-kicker">HUMAN-IN-THE-LOOP</span><h2>Cặp ứng viên cần duyệt</h2></div>
-                <span className="count-chip">{candidates.length}</span>
-              </div>
-              {candidates.length ? <div className="table-scroll">
-                <table className="candidate-review-table">
-                  <thead><tr><th>Cặp tracklet</th><th>Crop</th><th>Điểm similarity</th><th>Khoảng cách thời gian</th><th>Trạng thái</th><th>Quyết định</th></tr></thead>
-                  <tbody>{candidates.map((candidate) => (
-                    <tr key={candidate.id}>
-                      <td><strong>{candidate.tracklet_a}</strong><span className="table-subtext">{candidate.camera_a || "Camera A"}</span><strong>{candidate.tracklet_b}</strong><span className="table-subtext">{candidate.camera_b || "Camera B"}</span></td>
-                      <td><div className="candidate-crops">
-                        <div><EventImage path={candidate.crop_a} token={token} /><small>{candidate.global_id_a || "—"}</small></div>
-                        <div><EventImage path={candidate.crop_b} token={token} /><small>{candidate.global_id_b || "—"}</small></div>
-                      </div></td>
-                      <td className="candidate-score">{candidate.score == null ? "—" : Number(candidate.score).toFixed(2)}</td>
-                      <td>{candidate.gap_s == null ? "—" : `${Number(candidate.gap_s).toFixed(1)} giây`}</td>
-                      <td><StatusBadge status={candidate.status} /><span className="table-subtext">{candidate.kind || ""}</span></td>
-                      <td><div className="candidate-actions">
-                        <button className="button button-primary button-small" disabled={decidingCandidateId !== null} onClick={async () => {
-                          setDecidingCandidateId(candidate.id);
-                          setBatchActionError("");
-                          try { await onDecideCandidate(candidate.id, "same", activeBatch.batch_id); } catch (error) { setBatchActionError(error.message); } finally { setDecidingCandidateId(null); }
-                        }} type="button">same</button>
-                        <button className="button button-secondary button-small" disabled={decidingCandidateId !== null} onClick={async () => {
-                          setDecidingCandidateId(candidate.id);
-                          setBatchActionError("");
-                          try { await onDecideCandidate(candidate.id, "different", activeBatch.batch_id); } catch (error) { setBatchActionError(error.message); } finally { setDecidingCandidateId(null); }
-                        }} type="button">different</button>
-                      </div></td>
-                    </tr>
-                  ))}</tbody>
-                </table>
-              </div> : <EmptyState icon={CheckCircle2} title="Không còn cặp chờ duyệt" description="Các cặp ứng viên đang chờ xử lý sẽ hiển thị tại đây." />}
             </section>
           </section>
         )}
@@ -1553,7 +2159,7 @@ function EventsPage({ events, filters, onChangeFilters, onOpenBatch, onSearch, t
   );
 }
 
-function CamerasPage({ cameras, onCreate, user }) {
+function CamerasPage({ cameras, onCreate, onDelete, user }) {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ cam_id: "", cam_name: "", location: "" });
   const [error, setError] = useState("");
@@ -1582,13 +2188,23 @@ function CamerasPage({ cameras, onCreate, user }) {
         description="Danh sách camera ghi nhận phương tiện trong hệ thống."
         actions={<button className="button button-primary" disabled={user.role !== "admin"} onClick={() => setShowForm(true)}><Plus size={16} /> Thêm camera</button>}
       />
+      {error && !showForm && <div className="global-error"><AlertCircle size={17} />{error}</div>}
       <section className="panel camera-panel">
         <div className="panel-heading"><div><span className="panel-kicker">MẠNG LƯỚI CAMERA</span><h2>{cameras.length} camera</h2></div><span className="soft-icon"><Radio size={17} /></span></div>
         {cameras.length ? <div className="camera-grid">
           {cameras.map((camera) => (
             <article className="camera-card" key={camera.cam_id}>
               <div className="camera-preview"><div className="preview-grid" /><span className="camera-live"><i /> {camera.status === "active" ? "TRỰC TUYẾN" : "NGOẠI TUYẾN"}</span><Camera size={30} /></div>
-              <div className="camera-card-body"><div className="camera-card-title"><div><strong>{camera.cam_name}</strong><span>{camera.cam_id}</span></div><StatusBadge status={camera.status} /></div><div className="camera-location"><Radio size={14} />{camera.location || "Chưa cập nhật vị trí"}</div></div>
+              <div className="camera-card-body"><div className="camera-card-title"><div><strong>{camera.cam_name}</strong><span>{camera.cam_id}</span></div><StatusBadge status={camera.status} /></div><div className="camera-location"><Radio size={14} />{camera.location || "Chưa cập nhật vị trí"}</div>
+                {user.role === "admin" && <button className="button button-secondary button-small camera-delete-button" onClick={async () => {
+                  if (!window.confirm(`Xóa camera ${camera.cam_id}?`)) return;
+                  try {
+                    await onDelete(camera.cam_id);
+                  } catch (deleteError) {
+                    setError(deleteError.message);
+                  }
+                }} type="button"><Trash2 size={13} /> Xóa camera</button>}
+              </div>
             </article>
           ))}
         </div> : <EmptyState icon={Camera} title="Chưa có camera" description="Thêm camera để bắt đầu quản lý dữ liệu ghi nhận." />}
@@ -1627,7 +2243,16 @@ function draftTopologyRoutes(topology) {
   }));
 }
 
-function CameraConfigurationPage({ batches, cameras }) {
+function formatRoiCoordinates(roi) {
+  if (!Array.isArray(roi) || roi.length === 0) return "Toàn khung hình";
+  const coordinates = roi.map(([x, y]) => {
+    const format = (value) => Number.isInteger(Number(value)) ? String(Number(value)) : Number(value).toFixed(1);
+    return `(${format(x)}, ${format(y)})`;
+  });
+  return `${roi.length} điểm: ${coordinates.join(", ")}`;
+}
+
+function CameraConfigurationPage({ batches, cameras, reloadKey }) {
   const [cameraId, setCameraId] = useState(cameras[0]?.cam_id || "");
   const [configs, setConfigs] = useState([]);
   const [configsLoading, setConfigsLoading] = useState(false);
@@ -1638,6 +2263,7 @@ function CameraConfigurationPage({ batches, cameras }) {
   const [activatingConfigId, setActivatingConfigId] = useState(null);
   const [sampleBatchId, setSampleBatchId] = useState("");
   const [sampleJobs, setSampleJobs] = useState([]);
+  const [cameraBatchOptions, setCameraBatchOptions] = useState([]);
   const [sampleLoading, setSampleLoading] = useState(false);
   const [sampleError, setSampleError] = useState("");
   const [videoId, setVideoId] = useState("");
@@ -1659,10 +2285,6 @@ function CameraConfigurationPage({ batches, cameras }) {
   const [topologyError, setTopologyError] = useState("");
   const [topologyNotice, setTopologyNotice] = useState("");
 
-  const sampleBatches = useMemo(
-    () => batches.filter((batch) => Number(batch.uploaded_jobs || 0) > 0),
-    [batches],
-  );
   const cameraVideos = sampleJobs.filter((job) => job.camera_id === cameraId);
 
   useEffect(() => {
@@ -1685,19 +2307,38 @@ function CameraConfigurationPage({ batches, cameras }) {
         if (active) setConfigsLoading(false);
       });
     return () => { active = false; };
-  }, [cameraId]);
+  }, [cameraId, reloadKey]);
 
   useEffect(() => {
-    if (!sampleBatches.length) {
+    if (!cameraId) {
+      setCameraBatchOptions([]);
       setSampleBatchId("");
       setSampleJobs([]);
-      setSampleLoading(false);
       return;
     }
-    if (!sampleBatches.some((batch) => batch.batch_id === sampleBatchId)) {
-      setSampleBatchId(sampleBatches[0].batch_id);
-    }
-  }, [sampleBatches, sampleBatchId]);
+    let active = true;
+    setSampleLoading(true);
+    setSampleError("");
+    Promise.all(
+      batches
+        .filter((batch) => Number(batch.uploaded_jobs || 0) > 0)
+        .map((batch) => request(`/api/v1/batches/${encodeURIComponent(batch.batch_id)}`)),
+    ).then((details) => {
+      if (!active) return;
+      const withCamera = details.filter((batch) => (batch.jobs || []).some((job) => job.camera_id === cameraId));
+      setCameraBatchOptions(withCamera);
+      setSampleBatchId((current) => (
+        withCamera.some((batch) => batch.batch_id === current)
+          ? current
+          : withCamera[0]?.batch_id || ""
+      ));
+    }).catch((error) => {
+      if (active) setSampleError(error.message);
+    }).finally(() => {
+      if (active) setSampleLoading(false);
+    });
+    return () => { active = false; };
+  }, [cameraId, batches, reloadKey]);
 
   useEffect(() => {
     if (!sampleBatchId) {
@@ -1712,7 +2353,11 @@ function CameraConfigurationPage({ batches, cameras }) {
     setVideoId("");
     request(`/api/v1/batches/${encodeURIComponent(sampleBatchId)}`)
       .then((batch) => {
-        if (active) setSampleJobs(batch.jobs || []);
+        if (active) {
+          const matchingJobs = (batch.jobs || []).filter((job) => job.camera_id === cameraId);
+          setSampleJobs(matchingJobs);
+          setVideoId(matchingJobs[0]?.video_id || "");
+        }
       })
       .catch((error) => {
         if (active) setSampleError(error.message);
@@ -1721,7 +2366,7 @@ function CameraConfigurationPage({ batches, cameras }) {
         if (active) setSampleLoading(false);
       });
     return () => { active = false; };
-  }, [sampleBatchId]);
+  }, [sampleBatchId, cameraId]);
 
   useEffect(() => {
     if (!videoId) {
@@ -1747,7 +2392,9 @@ function CameraConfigurationPage({ batches, cameras }) {
         if (!active) return;
         setFrameError(error.status === 404
           ? "Video gốc đã quá hạn lưu trữ 7 ngày hoặc không còn trên máy chủ. Hãy chọn video mẫu khác."
-          : error.message);
+          : error.status === 503
+            ? "Không thể tạo khung hình: máy chủ chưa cài ffmpeg hoặc dịch vụ hiện chưa sẵn sàng."
+            : error.message);
       })
       .finally(() => {
         if (active) setFrameLoading(false);
@@ -1763,7 +2410,7 @@ function CameraConfigurationPage({ batches, cameras }) {
   const loadTopologies = useCallback(async (targetSiteId) => {
     const cleanSiteId = targetSiteId.trim();
     if (!cleanSiteId) {
-      setTopologyError("Vui lòng nhập hoặc chọn site_id.");
+      setTopologyError("Vui lòng nhập hoặc chọn mã địa điểm.");
       return;
     }
     setTopologyLoading(true);
@@ -1790,6 +2437,10 @@ function CameraConfigurationPage({ batches, cameras }) {
     if (siteId) loadTopologies(siteId);
   }, []);
 
+  useEffect(() => {
+    if (reloadKey && siteId) loadTopologies(siteId);
+  }, [reloadKey]);
+
   const activeConfig = configs.find((config) => config.is_active);
 
   function addRoiPoint(event) {
@@ -1811,7 +2462,7 @@ function CameraConfigurationPage({ batches, cameras }) {
       setConfigError("Chọn camera và tải ảnh khung hình mẫu trước khi lưu.");
       return;
     }
-    if (roiPoints.length < 3) {
+    if (roiPoints.length > 0 && roiPoints.length < 3) {
       setConfigError("ROI cần ít nhất 3 đỉnh.");
       return;
     }
@@ -1823,7 +2474,7 @@ function CameraConfigurationPage({ batches, cameras }) {
         view,
         frame_width: frameDimensions.width,
         frame_height: frameDimensions.height,
-        roi: roiPoints,
+        roi: roiPoints.length ? roiPoints : null,
       });
       const refreshed = await listCameraConfigs(cameraId);
       setConfigs(refreshed.data || []);
@@ -1851,6 +2502,31 @@ function CameraConfigurationPage({ batches, cameras }) {
     }
   }
 
+  function previewConfigRoi(config) {
+    if (!frameDimensions) {
+      setConfigError("Trước tiên hãy tải khung hình mẫu để xem lại ROI.");
+      return;
+    }
+    setConfigError("");
+    setView(config.view || "unknown");
+    if (!Array.isArray(config.roi) || config.roi.length === 0) {
+      setRoiPoints([]);
+      setConfigNotice(`Đã chọn ROI v${config.version}: toàn khung hình.`);
+      return;
+    }
+    const sourceWidth = Number(config.frame_width);
+    const sourceHeight = Number(config.frame_height);
+    if (!(sourceWidth > 0) || !(sourceHeight > 0)) {
+      setConfigError("Không thể vẽ lại ROI: phiên bản này thiếu kích thước ảnh gốc hợp lệ.");
+      return;
+    }
+    setRoiPoints(config.roi.map(([x, y]) => [
+      Math.max(0, Math.min(frameDimensions.width, (Number(x) / sourceWidth) * frameDimensions.width)),
+      Math.max(0, Math.min(frameDimensions.height, (Number(y) / sourceHeight) * frameDimensions.height)),
+    ]));
+    setConfigNotice(`Đã vẽ lại ROI v${config.version} trên khung hình hiện tại.`);
+  }
+
   function updateRoute(index, key, value) {
     setRoutes((current) => current.map((route, routeIndex) => (
       routeIndex === index ? { ...route, [key]: value } : route
@@ -1871,11 +2547,11 @@ function CameraConfigurationPage({ batches, cameras }) {
 
   async function saveTopologyConfig() {
     if (!siteId.trim()) {
-      setTopologyError("Vui lòng nhập hoặc chọn site_id.");
+      setTopologyError("Vui lòng nhập hoặc chọn mã địa điểm.");
       return;
     }
     if (topologyLoadedSiteId !== siteId.trim()) {
-      setTopologyError("Tải cấu hình cho site_id hiện tại trước khi lưu.");
+      setTopologyError("Tải cấu hình cho mã địa điểm hiện tại trước khi lưu.");
       return;
     }
     const invalidRoute = routes.find((route) => (
@@ -1889,7 +2565,7 @@ function CameraConfigurationPage({ batches, cameras }) {
       || Number(route.min_s) > Number(route.max_s)
     ));
     if (invalidRoute) {
-      setTopologyError("Kiểm tra từng tuyến: chọn hai camera khác nhau và đảm bảo min_s không lớn hơn max_s.");
+      setTopologyError("Kiểm tra từng tuyến: chọn hai camera khác nhau và đảm bảo thời gian tối thiểu không vượt quá thời gian tối đa.");
       return;
     }
     const overlap = [];
@@ -1954,11 +2630,11 @@ function CameraConfigurationPage({ batches, cameras }) {
           <label>Batch chứa video mẫu
             <select value={sampleBatchId} onChange={(event) => setSampleBatchId(event.target.value)}>
               <option value="">Chọn Batch…</option>
-              {sampleBatches.map((batch) => <option key={batch.batch_id} value={batch.batch_id}>{batch.name || batch.batch_id}</option>)}
+              {cameraBatchOptions.map((batch) => <option key={batch.batch_id} value={batch.batch_id}>{batch.name || batch.batch_id}</option>)}
             </select>
           </label>
           <label>Video mẫu của camera
-            <select disabled={!cameraId || sampleLoading} value={videoId} onChange={(event) => setVideoId(event.target.value)}>
+            <select disabled={!cameraId || sampleLoading || !cameraVideos.length} value={videoId} onChange={(event) => setVideoId(event.target.value)}>
               <option value="">{sampleLoading ? "Đang tải video…" : "Chọn video…"}
               </option>
               {cameraVideos.map((job) => <option key={job.video_id} value={job.video_id}>{job.video_id} · {job.camera_id}</option>)}
@@ -2002,8 +2678,8 @@ function CameraConfigurationPage({ batches, cameras }) {
             Ảnh gốc {frameDimensions.width} × {frameDimensions.height}px · {roiPoints.length} đỉnh · Nhấn chuột trái trên ảnh để thêm đỉnh.
           </div>}
           <div className="roi-tools">
-            <button className="button button-secondary button-small" disabled={!roiPoints.length} onClick={() => setRoiPoints((points) => points.slice(0, -1))} type="button">Hoàn tác điểm cuối</button>
-            <button className="button button-secondary button-small" disabled={!roiPoints.length} onClick={() => setRoiPoints([])} type="button">Xóa đa giác</button>
+              <button className="button button-secondary button-small" disabled={!roiPoints.length} onClick={() => setRoiPoints((points) => points.slice(0, -1))} type="button">Hoàn tác 1 điểm</button>
+              <button className="button button-secondary button-small" disabled={!roiPoints.length} onClick={() => setRoiPoints([])} type="button">Xóa vẽ lại</button>
             <label>Góc nhìn
               <select value={view} onChange={(event) => setView(event.target.value)}>
                 <option value="unknown">Không xác định</option>
@@ -2011,8 +2687,8 @@ function CameraConfigurationPage({ batches, cameras }) {
                 <option value="rear">Hướng sau</option>
               </select>
             </label>
-            <button className="button button-primary button-small" disabled={savingConfig || roiPoints.length < 3 || !frameDimensions} onClick={saveRoiConfig} type="button">
-              {savingConfig ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Lưu phiên bản ROI
+            <button className="button button-primary button-small" disabled={savingConfig || (roiPoints.length > 0 && roiPoints.length < 3) || !frameDimensions} onClick={saveRoiConfig} type="button">
+              {savingConfig ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Lưu cấu hình ROI
             </button>
           </div>
           <p className="muted roi-hint">Backend tự tăng số phiên bản và kích hoạt phiên bản mới. Schema hiện không có tên phiên bản hoặc ngưỡng.</p>
@@ -2031,12 +2707,16 @@ function CameraConfigurationPage({ batches, cameras }) {
                 <article className="config-version-card" key={config.id}>
                   <div className="config-version-copy">
                     <strong>v{config.version}{config.is_active ? " · Đang kích hoạt" : ""}</strong>
-                    <span>{config.view} · {config.frame_width} × {config.frame_height}px · {config.roi?.length || 0} đỉnh · {formatDate(config.created_at)}</span>
+                    <span>{config.view} · Ảnh gốc {config.frame_width} × {config.frame_height}px · {formatRoiCoordinates(config.roi)}</span>
+                    <small>{formatDate(config.created_at)}</small>
                   </div>
-                  {!config.is_active && <button className="button button-secondary button-small" disabled={activatingConfigId !== null} onClick={() => activateConfig(config)} type="button">
-                    {activatingConfigId === config.id ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}
-                    Kích hoạt (tạo bản mới)
-                  </button>}
+                  <div className="config-version-actions">
+                    <button className="button button-secondary button-small" disabled={!frameDimensions} onClick={() => previewConfigRoi(config)} title={frameDimensions ? "Vẽ lại ROI trên ảnh mẫu hiện tại" : "Chọn video mẫu để tải ảnh trước"} type="button">Vẽ lại ROI</button>
+                    {!config.is_active && <button className="button button-secondary button-small" disabled={activatingConfigId !== null} onClick={() => activateConfig(config)} type="button">
+                      {activatingConfigId === config.id ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}
+                      Kích hoạt (tạo bản mới)
+                    </button>}
+                  </div>
                 </article>
               ))}
             </div>
@@ -2054,7 +2734,7 @@ function CameraConfigurationPage({ batches, cameras }) {
         {topologyNotice && <div className="config-success"><CheckCircle2 size={15} />{topologyNotice}</div>}
         <div className="topology-site-row">
           <label>Site ID
-            <input list="topology-site-options" onChange={(event) => setSiteId(event.target.value)} placeholder="Nhập hoặc chọn site_id" value={siteId} />
+            <input list="topology-site-options" onChange={(event) => setSiteId(event.target.value)} placeholder="Nhập hoặc chọn mã địa điểm" value={siteId} />
             <datalist id="topology-site-options">{siteOptions.map((option) => <option key={option} value={option} />)}</datalist>
           </label>
           <button className="button button-secondary" disabled={!siteId.trim() || topologyLoading} onClick={() => loadTopologies(siteId)} type="button">
@@ -2067,11 +2747,11 @@ function CameraConfigurationPage({ batches, cameras }) {
               setRoutes(draftTopologyRoutes(selected));
               setTopologyNotice("");
             }}>
-              {topologies.map((item) => <option key={item.id} value={item.id}>v{item.version}{item.is_active ? " · active" : ""}</option>)}
+              {topologies.map((item) => <option key={item.id} value={item.id}>v{item.version}{item.is_active ? " · Đang hoạt động" : ""}</option>)}
             </select>
           </label>}
         </div>
-        <p className="muted topology-schema-note">Backend lưu tuyến bằng `from`, `to`, `min_s`, `max_s`; checkbox `allow_overlap` được chuyển thành cặp camera trong mảng `overlap`. Không có nhãn tuyến riêng; lưu sẽ tạo phiên bản Topology mới và kích hoạt bản đó.</p>
+        <p className="muted topology-schema-note">Khai báo camera xuất phát, camera tiếp theo, khoảng thời gian di chuyển dự kiến và những cặp camera có vùng nhìn chồng lấn. Mỗi lần lưu sẽ tạo phiên bản Topology mới và kích hoạt phiên bản đó.</p>
         {routes.length > 0 ? <div className="topology-route-list">
           {routes.map((route, index) => (
             <article className="topology-route-card" key={`${index}-${route.from}-${route.to}`}>
@@ -2098,7 +2778,7 @@ function CameraConfigurationPage({ batches, cameras }) {
                 </label>
                 <label className="overlap-control">
                   <input checked={Boolean(route.allow_overlap)} onChange={(event) => updateRoute(index, "allow_overlap", event.target.checked)} type="checkbox" />
-                  <span>allow_overlap (cùng lúc nhìn thấy)</span>
+                  <span>Hai camera có vùng nhìn chồng lấn</span>
                 </label>
               </div>
             </article>
@@ -2134,7 +2814,7 @@ function AdminRoute({ children, onRedirect, user }) {
   return isAdmin ? children : null;
 }
 
-function UsersPage({ onNotify }) {
+function UsersPage({ onNotify, user, reloadKey }) {
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -2143,6 +2823,7 @@ function UsersPage({ onNotify }) {
   const [password, setPassword] = useState("");
   const [role, setRole] = useState("user");
   const [creating, setCreating] = useState(false);
+  const [updatingUserId, setUpdatingUserId] = useState(null);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -2157,7 +2838,7 @@ function UsersPage({ onNotify }) {
     }
   }, []);
 
-  useEffect(() => { loadUsers(); }, [loadUsers]);
+  useEffect(() => { loadUsers(); }, [loadUsers, reloadKey]);
 
   async function createUser(event) {
     event.preventDefault();
@@ -2187,6 +2868,39 @@ function UsersPage({ onNotify }) {
     }
   }
 
+  async function updateUser(userId, payload) {
+    setUpdatingUserId(userId);
+    setError("");
+    try {
+      await request(`/api/v1/users/${encodeURIComponent(userId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      onNotify("Đã cập nhật tài khoản.");
+      await loadUsers();
+    } catch (updateError) {
+      setError(updateError.message);
+    } finally {
+      setUpdatingUserId(null);
+    }
+  }
+
+  async function removeUser(item) {
+    if (!window.confirm(`Xóa tài khoản ${item.username}?`)) return;
+    setUpdatingUserId(item.id);
+    setError("");
+    try {
+      await request(`/api/v1/users/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      onNotify(`Đã xóa tài khoản ${item.username}.`);
+      await loadUsers();
+    } catch (deleteError) {
+      setError(deleteError.message);
+    } finally {
+      setUpdatingUserId(null);
+    }
+  }
+
   return (
     <>
       <PageHeading eyebrow="QUẢN TRỊ HỆ THỐNG" title="Quản lý người dùng" description="Tạo tài khoản và kiểm tra vai trò, trạng thái truy cập." />
@@ -2195,8 +2909,20 @@ function UsersPage({ onNotify }) {
         <section className="panel">
           <div className="panel-heading"><div><span className="panel-kicker">TÀI KHOẢN</span><h2>Danh sách người dùng</h2></div><button className="icon-button" onClick={loadUsers} title="Tải lại"><RefreshCw size={16} /></button></div>
           {loading ? <div className="admin-loading"><LoaderCircle className="spin" size={18} /> Đang tải…</div> : users.length ? (
-            <div className="table-scroll"><table><thead><tr><th>Tên đăng nhập</th><th>Họ tên</th><th>Vai trò</th><th>Trạng thái</th><th>Ngày tạo</th></tr></thead>
-              <tbody>{users.map((item) => <tr key={item.id}><td>{item.username}</td><td>{item.full_name || "—"}</td><td>{item.role === "admin" ? "Quản trị viên" : "Người dùng"}</td><td><StatusBadge status={item.is_active ? "active" : "failed"} /></td><td>{formatDate(item.created_at)}</td></tr>)}</tbody>
+            <div className="table-scroll"><table><thead><tr><th>Tên đăng nhập</th><th>Họ tên</th><th>Vai trò</th><th>Trạng thái</th><th>Ngày tạo</th><th>Thao tác</th></tr></thead>
+              <tbody>{users.map((item) => <tr key={item.id}>
+                <td>{item.username}</td><td>{item.full_name || "—"}</td>
+                <td>{item.role === "admin" ? "Quản trị viên" : "Người dùng"}</td>
+                <td><StatusBadge status={item.is_active ? "active" : "failed"} /></td>
+                <td>{formatDate(item.created_at)}</td>
+                <td>{String(item.id) !== String(user.id) ? <div className="user-row-actions">
+                  <select aria-label={`Vai trò ${item.username}`} disabled={updatingUserId === item.id} onChange={(event) => updateUser(item.id, { role: event.target.value })} value={item.role}>
+                    <option value="user">Người dùng</option><option value="admin">Quản trị viên</option>
+                  </select>
+                  <button className="button button-secondary button-small" disabled={updatingUserId === item.id} onClick={() => updateUser(item.id, { is_active: !item.is_active })} type="button">{item.is_active ? "Khóa" : "Mở khóa"}</button>
+                  <button className="button button-secondary button-small danger-button" disabled={updatingUserId === item.id} onClick={() => removeUser(item)} type="button">Xóa tài khoản</button>
+                </div> : <span className="table-subtext">Tài khoản đang đăng nhập</span>}</td>
+              </tr>)}</tbody>
             </table></div>
           ) : <EmptyState icon={UserPlus} title="Chưa có tài khoản" description="Tạo người dùng đầu tiên bằng biểu mẫu bên cạnh." />}
         </section>
@@ -2213,7 +2939,7 @@ function UsersPage({ onNotify }) {
   );
 }
 
-function AuditPage() {
+function AuditPage({ reloadKey }) {
   const [logs, setLogs] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -2233,7 +2959,7 @@ function AuditPage() {
     }
   }, []);
 
-  useEffect(() => { loadLogs(); }, [loadLogs]);
+  useEffect(() => { loadLogs(); }, [loadLogs, reloadKey]);
 
   return (
     <>
@@ -2255,7 +2981,42 @@ function EmptyState({ icon: Icon, title, description }) {
   return <div className="empty-state"><div><Icon size={21} /></div><strong>{title}</strong><p>{description}</p></div>;
 }
 
-function Modal({ children, onClose, title }) {
+function ChangePasswordForm({ onSubmit }) {
+  const [oldPassword, setOldPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (newPassword !== confirmation) {
+      setError("Mật khẩu mới nhập lại không khớp.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await onSubmit(oldPassword, newPassword);
+    } catch (submitError) {
+      setError(submitError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="modal-form" onSubmit={submit}>
+      <label>Mật khẩu hiện tại<input autoComplete="current-password" onChange={(event) => setOldPassword(event.target.value)} required type="password" value={oldPassword} /></label>
+      <label>Mật khẩu mới<input autoComplete="new-password" minLength="8" onChange={(event) => setNewPassword(event.target.value)} required type="password" value={newPassword} /></label>
+      <label>Nhập lại mật khẩu mới<input autoComplete="new-password" onChange={(event) => setConfirmation(event.target.value)} required type="password" value={confirmation} /></label>
+      {error && <div className="inline-error"><AlertCircle size={15} />{error}</div>}
+      <div className="modal-actions"><button className="button button-primary" disabled={saving} type="submit">{saving ? "Đang cập nhật…" : "Đổi mật khẩu"}</button></div>
+    </form>
+  );
+}
+
+function Modal({ children, onClose, title, wide = false }) {
   useEffect(() => {
     function onKeyDown(event) {
       if (event.key === "Escape") onClose();
@@ -2266,7 +3027,7 @@ function Modal({ children, onClose, title }) {
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section aria-labelledby="modal-title" aria-modal="true" className="modal" role="dialog">
+      <section aria-labelledby="modal-title" aria-modal="true" className={`modal ${wide ? "modal-wide" : ""}`} role="dialog">
         <div className="modal-heading"><h2 id="modal-title">{title}</h2><button aria-label="Đóng" className="icon-button" onClick={onClose}><X size={18} /></button></div>
         {children}
       </section>

@@ -626,3 +626,156 @@ tbody tr:hover { background: #fbfcfe; }
   .match-run-controls label { min-width: 0; }
   .video-player-actions { flex-direction: column; }
 }
+
+.topbar-menu-anchor { position: relative; }
+.topbar-popover { position: absolute; z-index: 40; top: calc(100% + 10px); right: 0; display: grid; width: min(330px, calc(100vw - 28px)); gap: 5px; padding: 12px; border: 1px solid #e5ebf3; border-radius: 9px; background: white; box-shadow: 0 15px 40px #1a2a4926; }
+.topbar-popover > strong { padding: 2px 4px 7px; color: #2b3a55; font-size: 10px; }
+.topbar-popover > p { margin: 3px 4px; color: #8793a5; font-size: 9px; }
+.topbar-popover > button { display: flex; min-height: 34px; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; color: #52617a; border: 0; border-radius: 6px; background: white; text-align: left; font-size: 9px; }
+.topbar-popover > button:hover { color: #2867b8; background: #f2f7ff; }
+.notification-count { position: absolute; top: 0; right: 0; display: grid; min-width: 15px; height: 15px; place-items: center; padding: 0 3px; color: white; border: 1px solid white; border-radius: 10px; background: #e65d5d; font-size: 8px; font-weight: 700; }
+.profile-popover { width: 220px; gap: 6px; }
+.profile-popover > span, .profile-popover > small { padding: 0 4px; color: #8290a5; font-size: 9px; }
+.profile-popover > button { justify-content: flex-start; }
+.modal-wide { width: min(1120px, 100%); max-height: 90vh; overflow-y: auto; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.vehicle-gallery { display: grid; gap: 12px; }
+.gallery-filter-form { display: grid; grid-template-columns: repeat(5, minmax(100px, 1fr)) auto; align-items: end; gap: 8px; }
+.gallery-filter-form label { display: grid; gap: 5px; color: #59677e; font-size: 8px; font-weight: 600; }
+.gallery-filter-form input { width: 100%; min-width: 0; height: 33px; padding: 0 8px; border: 1px solid #e1e7ef; border-radius: 6px; font-size: 9px; }
+.vehicle-gallery-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; }
+.vehicle-gallery-card { display: grid; min-width: 0; gap: 5px; padding: 7px; overflow: hidden; color: #52617a; border: 1px solid #e8edf4; border-radius: 7px; background: white; text-align: left; }
+.vehicle-gallery-card:hover { border-color: #9abbea; background: #f8fbff; }
+.vehicle-gallery-image { display: block; width: 100%; height: 110px; object-fit: cover; border-radius: 5px; background: #eef2f7; }
+.vehicle-gallery-card strong, .vehicle-gallery-card span, .vehicle-gallery-card small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vehicle-gallery-card strong { color: #35445e; font-size: 9px; }
+.vehicle-gallery-card span, .vehicle-gallery-card small { color: #8793a5; font-size: 8px; }
+.gallery-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 8px; color: #8290a5; font-size: 8px; }
+.gallery-pagination > span:first-child { margin-right: auto; }
+.gallery-lightbox { display: grid; gap: 10px; }
+.gallery-lightbox-content { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(220px, .7fr); gap: 16px; }
+.gallery-lightbox-image { width: 100%; max-height: 62vh; object-fit: contain; border-radius: 7px; background: #111827; }
+.gallery-lightbox-details { display: grid; align-content: start; gap: 10px; color: #65728a; font-size: 10px; }
+.gallery-lightbox-details strong { color: #2d3d58; font-size: 15px; }
+.camera-delete-button { margin-top: 12px; color: #a94646; }
+.batch-warning { display: grid; gap: 5px; margin: 0 0 12px; padding: 9px 11px; color: #785f2b; border: 1px solid #f0dfb8; border-radius: 6px; background: #fffaf0; font-size: 8px; }
+.danger-button { color: #a94646; }
+.user-row-actions { display: flex; min-width: 350px; align-items: center; gap: 5px; }
+.user-row-actions select { height: 30px; padding: 0 6px; border: 1px solid #e1e7ef; border-radius: 5px; background: white; font-size: 8px; }
+.advanced-toggle { margin: 9px 0; color: #3975c1; }
+.match-advanced-grid { display: grid; grid-template-columns: repeat(4, minmax(130px, 1fr)); gap: 9px; padding: 12px; border: 1px solid #e8edf4; border-radius: 7px; background: #fbfcfe; }
+.match-advanced-grid label { display: grid; gap: 5px; color: #59677e; font-size: 8px; font-weight: 600; }
+.match-advanced-grid input:not([type="checkbox"]), .match-advanced-grid select { width: 100%; height: 32px; padding: 0 8px; border: 1px solid #e1e7ef; border-radius: 5px; background: white; font-size: 9px; }
+.match-advanced-grid .match-checkbox { display: flex; align-items: center; gap: 7px; }
+.match-advanced-grid input[type="checkbox"], .tracklet-multicam-toggle input { accent-color: #2874e8; }
+.match-run-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.match-run-summary span { display: grid; gap: 3px; padding: 8px; font-size: 8px; }
+.match-run-summary strong { color: #2c5e9f; font-size: 15px; }
+.match-result-tabs { display: flex; gap: 7px; padding-bottom: 8px; border-bottom: 1px solid #e8edf4; }
+.match-result-tab { padding: 8px 12px; color: #78869b; border: 0; border-radius: 6px; background: transparent; font-size: 9px; font-weight: 700; }
+.match-result-tab:hover { background: #f3f7fc; }
+.match-result-tab.active { color: #2867b8; background: #eaf3ff; }
+.candidate-review-workspace, .run-tracklet-panel { display: grid; gap: 11px; }
+.candidate-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.candidate-toolbar label { display: grid; min-width: 145px; flex: 1; gap: 5px; color: #59677e; font-size: 8px; font-weight: 600; }
+.candidate-toolbar input, .candidate-toolbar select { width: 100%; height: 32px; padding: 0 8px; border: 1px solid #e1e7ef; border-radius: 5px; background: white; font-size: 9px; }
+.candidate-compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(190px, .65fr); gap: 9px; align-items: stretch; }
+.candidate-compare-side, .candidate-compare-score { display: grid; align-content: start; gap: 8px; padding: 10px; border: 1px solid #e6ebf2; border-radius: 7px; background: white; }
+.candidate-side-title { display: flex; justify-content: space-between; gap: 6px; color: #34445e; font-size: 9px; }
+.candidate-side-title span { color: #8190a4; }
+.candidate-large-crop { width: 100%; height: 170px; object-fit: contain; border-radius: 5px; background: #edf1f6; }
+.candidate-side-meta { display: grid; gap: 4px; color: #728097; font-size: 8px; }
+.candidate-compare-score { color: #6d7a90; font-size: 9px; }
+.candidate-compare-score > strong { color: #315a91; font-size: 15px; }
+.candidate-compare-score > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.candidate-compare-score small { font-size: 8px; line-height: 1.5; }
+.candidate-review-list { display: grid; max-height: 290px; gap: 5px; overflow-y: auto; }
+.candidate-select-card { display: grid; grid-template-columns: minmax(95px, 1fr) auto minmax(95px, 1fr) minmax(85px, auto) auto; align-items: center; gap: 7px; padding: 8px; color: #75839a; border: 1px solid #e8edf4; border-radius: 6px; background: white; text-align: left; font-size: 8px; }
+.candidate-select-card:hover, .candidate-select-card.selected { border-color: #9bbdeb; background: #f2f7ff; }
+.candidate-select-card > span { display: grid; gap: 3px; }
+.candidate-select-card strong { overflow: hidden; color: #3c4d68; text-overflow: ellipsis; white-space: nowrap; }
+.candidate-select-card small { color: #8995a8; font-size: 7px; }
+.tracklet-multicam-toggle { display: flex; align-items: center; gap: 7px; color: #59677e; font-size: 9px; }
+.run-tracklet-table { min-width: 870px; }
+.run-tracklet-table td { vertical-align: middle; }
+.table-subtext { display: block; margin-top: 3px; color: #8995a8; font-size: 8px; }
+.tracklet-crop-strip { display: flex; gap: 6px; }
+.tracklet-crop-strip > div { display: grid; justify-items: center; gap: 3px; }
+.tracklet-crop-strip .event-thumb { width: 42px; height: 34px; }
+.tracklet-crop-strip small { max-width: 50px; overflow: hidden; color: #8995a8; font-size: 7px; text-overflow: ellipsis; }
+.trajectory-filter-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.trajectory-filter-actions { display: flex; gap: 7px; margin-top: 10px; }
+.trajectory-filter-actions .trajectory-search-button { width: auto; min-width: 110px; }
+.trajectory-selection-panel { display: grid; gap: 12px; }
+.trajectory-selection-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.trajectory-selection-heading > div:first-child { display: grid; gap: 4px; color: #35445e; font-size: 10px; }
+.trajectory-selection-heading > div:first-child span { color: #8995a8; font-size: 8px; }
+.vehicle-track-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.vehicle-track-card { display: grid; min-width: 0; gap: 6px; padding: 9px; color: #63718a; border: 1px solid #e5ebf2; border-radius: 7px; background: white; text-align: left; }
+.vehicle-track-card:hover, .vehicle-track-card.selected { border-color: #9bbdeb; background: #f5f9ff; }
+.vehicle-track-card-heading { display: flex; justify-content: space-between; gap: 5px; }
+.vehicle-track-card-heading strong { overflow: hidden; color: #33445f; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.vehicle-track-card-heading > span { flex: 0 0 auto; color: #79879d; font-size: 8px; }
+.vehicle-track-meta { overflow: hidden; color: #7d899d; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.vehicle-track-color, .trajectory-color-value { display: inline-flex; align-items: center; gap: 6px; color: #68768b; font-size: 8px; }
+.vehicle-track-color i, .trajectory-color-value i { display: inline-block; width: 12px; height: 12px; flex: 0 0 12px; border: 1px solid #cbd3dd; border-radius: 50%; }
+.trajectory-color-value { font-size: inherit; }
+.vehicle-track-crops { display: flex; gap: 4px; margin-top: 2px; }
+.vehicle-track-crops > span { display: grid; min-width: 0; flex: 1; gap: 3px; }
+.vehicle-track-crops img, .vehicle-track-crops > span > i { display: block; width: 100%; height: 42px; object-fit: cover; border-radius: 4px; background: #edf1f6; }
+.vehicle-track-crops small { overflow: hidden; color: #8a96a8; font-size: 7px; text-overflow: ellipsis; white-space: nowrap; }
+.trajectory-inline-crop { display: grid; width: 55px; height: 40px; place-items: center; padding: 0; overflow: hidden; color: #8793a5; border: 1px solid #e0e7f0; border-radius: 4px; background: #f2f5f9; font-size: 7px; }
+.trajectory-inline-crop img { width: 100%; height: 100%; object-fit: cover; }
+.trajectory-event-actions { align-items: center; }
+.trajectory-edge-label { font-size: 8px; }
+.trajectory-summary-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.upload-progress-meter { display: flex; align-items: center; gap: 9px; }
+.upload-progress-meter progress { min-width: 0; flex: 1; }
+.upload-progress-percent { min-width: 42px; color: #1f5fae; font-size: 11px; font-weight: 800; text-align: right; font-variant-numeric: tabular-nums; }
+.config-version-copy { flex: 1; }
+.config-version-copy span { line-height: 1.55; overflow-wrap: anywhere; }
+.config-version-copy small { color: #98a2b1; font-size: 8px; }
+.config-version-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.trajectory-mode-chip { width: fit-content; padding: 4px 7px; color: #174f91 !important; border: 1px solid #b9d4f4; border-radius: 12px; background: #e7f2ff; font-size: 8px !important; font-weight: 800; letter-spacing: .02em; }
+.trajectory-map-route { stroke: #e65100; stroke-width: 5; stroke-dasharray: 8 4; }
+.map-pin circle { fill: #fff; stroke: #0756b3; stroke-width: 4; }
+.map-pin.selected circle, .map-pin:hover circle { fill: #ffd180; stroke: #bd3f00; stroke-width: 5; }
+.map-pin > text:not(.map-pin-name) { fill: #063d7e; font-size: 11px; font-weight: 800; }
+.map-pin-name { fill: #17233c; font-size: 10px; font-weight: 800; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+
+@media (max-width: 1100px) {
+  .vehicle-gallery-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .vehicle-track-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .trajectory-summary-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .gallery-filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gallery-filter-form > button { grid-column: 1 / -1; }
+  .vehicle-gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gallery-lightbox-content { grid-template-columns: 1fr; }
+  .match-advanced-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .match-run-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .candidate-compare { grid-template-columns: 1fr 1fr; }
+  .candidate-compare-score { grid-column: 1 / -1; }
+  .candidate-select-card { grid-template-columns: minmax(70px, 1fr) auto minmax(70px, 1fr) auto; }
+  .candidate-select-card > span:nth-of-type(3) { display: none; }
+  .vehicle-track-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trajectory-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trajectory-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trajectory-selection-heading { align-items: flex-start; flex-direction: column; }
+  .trajectory-selection-heading .gallery-pagination { width: 100%; justify-content: flex-start; }
+  .trajectory-selection-heading .gallery-pagination > span:first-child { margin-right: auto; }
+  .config-version-actions { justify-content: flex-start; }
+}
+@media (max-width: 480px) {
+  .candidate-compare { grid-template-columns: 1fr; }
+  .candidate-compare-score { grid-column: auto; }
+  .candidate-large-crop { height: 140px; }
+  .candidate-toolbar { align-items: stretch; flex-direction: column; }
+  .candidate-select-card { grid-template-columns: minmax(65px, 1fr) auto minmax(65px, 1fr); }
+  .candidate-select-card > span:nth-of-type(2), .candidate-select-card > span:nth-of-type(3) { display: none; }
+  .vehicle-track-grid { grid-template-columns: 1fr; }
+  .trajectory-filter-grid { grid-template-columns: 1fr; }
+  .trajectory-filter-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .trajectory-summary-grid { grid-template-columns: 1fr 1fr; }
+}

@@ -173,12 +173,25 @@ export function triggerKaggle() {
   return request("/api/v1/worker/trigger-kaggle", { method: "POST" });
 }
 
-export function runBatchMatch(batchId, mode) {
+export function runBatchMatch(batchId, options = {}) {
+  const payload = typeof options === "string" ? { mode: options } : options;
   return request(`/api/v1/batches/${encodeURIComponent(batchId)}/match`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify(payload || {}),
   });
+}
+
+export function saveMatchDecision(batchId, decision) {
+  return request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(decision),
+  });
+}
+
+export function listMatchDecisions(batchId) {
+  return request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions`);
 }
 
 async function getAllTrajectoryEvents(filters = {}) {
@@ -189,7 +202,17 @@ async function getAllTrajectoryEvents(filters = {}) {
 
   while (offset < total) {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-    ["batch_id", "plate_text", "global_id", "vehicle_type"].forEach((key) => {
+    [
+      "batch_id",
+      "plate_text",
+      "global_id",
+      "vehicle_type",
+      "color",
+      "cam_id",
+      "match_method",
+      "start_time",
+      "end_time",
+    ].forEach((key) => {
       if (filters[key]) params.set(key, filters[key]);
     });
     const result = await request(`/api/v1/events/search?${params.toString()}`);
@@ -200,6 +223,15 @@ async function getAllTrajectoryEvents(filters = {}) {
     offset += page.length;
   }
   return events;
+}
+
+function mostCommonValue(values) {
+  const counts = new Map();
+  values.filter(Boolean).forEach((value) => {
+    const key = String(value).trim();
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+  });
+  return Array.from(counts.entries()).sort((left, right) => right[1] - left[1])[0]?.[0] || null;
 }
 
 function buildVehicleTracks(events, activeRun) {
@@ -227,6 +259,7 @@ function buildVehicleTracks(events, activeRun) {
           batch_id: event.batch_id || null,
           plate_text: event.plate_text || assignment?.plate_text || null,
           vehicle_type: event.vehicle_type || assignment?.vehicle_type || null,
+          color: event.color || null,
           events: [],
         });
       }
@@ -241,7 +274,8 @@ function buildVehicleTracks(events, activeRun) {
     });
 
   return Array.from(groups.values()).map((track) => {
-    const cameraIds = Array.from(new Set(track.events.map((event) => event.cam_id).filter(Boolean)));
+    const cameraIds = Array.from(new Set(track.events.map((event) => event.cam_id).filter(Boolean)))
+      .sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
     const trackletScores = new Map();
     track.events.forEach((event) => {
       if (
@@ -254,14 +288,22 @@ function buildVehicleTracks(events, activeRun) {
       }
     });
     const scores = Array.from(trackletScores.values());
-    const startTime = track.events[0]?.timestamp;
-    const lastEvent = track.events[track.events.length - 1];
-    const endTime = lastEvent?.t_end || lastEvent?.timestamp;
-    const durationSeconds = startTime && endTime
-      ? Math.max(0, (Date.parse(endTime) - Date.parse(startTime)) / 1000)
+    const timestamps = track.events
+      .map((event) => Date.parse(event.timestamp))
+      .filter(Number.isFinite);
+    const endTimestamps = track.events
+      .map((event) => Date.parse(event.t_end || event.timestamp))
+      .filter(Number.isFinite);
+    const startMs = timestamps.length ? Math.min(...timestamps) : null;
+    const endMs = endTimestamps.length ? Math.max(...endTimestamps) : null;
+    const startTime = startMs === null ? null : new Date(startMs).toISOString();
+    const endTime = endMs === null ? null : new Date(endMs).toISOString();
+    const durationSeconds = startMs !== null && endMs !== null
+      ? (endMs - startMs) / 1000
       : null;
     return {
       ...track,
+      color: mostCommonValue(track.events.map((event) => event.color)) || track.color,
       camera_ids: cameraIds,
       camera_count: cameraIds.length,
       start_time: startTime || null,
@@ -276,7 +318,7 @@ function buildVehicleTracks(events, activeRun) {
 }
 
 export async function listVehicleTracks(filters = {}) {
-  const { mode, ...eventFilters } = filters;
+  const { mode, minCameraCount, ...eventFilters } = filters;
   const events = await getAllTrajectoryEvents(eventFilters);
   let activeRun = null;
   if (eventFilters.batch_id) {
@@ -285,8 +327,10 @@ export async function listVehicleTracks(filters = {}) {
   }
   const activeMode = activeRun?.params?.mode || null;
   const modeMatches = !mode || activeMode === mode;
+  const minimumCameraCount = Math.max(1, Number(minCameraCount) || 1);
+  const tracks = modeMatches ? buildVehicleTracks(events, activeRun) : [];
   return {
-    tracks: modeMatches ? buildVehicleTracks(events, activeRun) : [],
+    tracks: tracks.filter((track) => track.camera_count >= minimumCameraCount),
     activeRun,
     activeMode,
   };
@@ -338,6 +382,9 @@ export function uploadVideo(path, formData, onProgress = () => {}, { signal, onA
         ? Math.min(100, Math.round((event.loaded / event.total) * 100))
         : 0;
       onProgress(percent, loadedMB, totalMB);
+    };
+    xhr.upload.onload = (event) => {
+      onProgress(100, event.loaded / (1024 * 1024), event.total / (1024 * 1024));
     };
     xhr.onerror = () => fail(new Error("Không thể kết nối máy chủ khi tải video."));
     xhr.onabort = () => fail(new DOMException("Đã hủy tải video.", "AbortError"));

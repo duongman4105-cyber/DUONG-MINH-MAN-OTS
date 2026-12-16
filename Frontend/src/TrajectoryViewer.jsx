@@ -30,6 +30,12 @@ const EMPTY_FILTERS = {
   plate_text: "",
   global_id: "",
   vehicle_type: "",
+  color: "",
+  cam_id: "",
+  minCameraCount: "2",
+  match_method: "",
+  start_time: "",
+  end_time: "",
   mode: "active",
 };
 const VIDEO_TTL_MESSAGE = "Video gốc đã quá hạn lưu trữ 7 ngày hoặc không còn trên máy chủ";
@@ -60,6 +66,50 @@ function displayScore(score) {
   return Number.isFinite(Number(score)) && score !== null
     ? Number(score).toFixed(2)
     : "—";
+}
+
+function colorName(color) {
+  const names = {
+    black: "Đen", white: "Trắng", silver: "Bạc", gray: "Xám", grey: "Xám",
+    red: "Đỏ", blue: "Xanh dương", green: "Xanh lá", yellow: "Vàng",
+    orange: "Cam", brown: "Nâu", purple: "Tím", pink: "Hồng",
+    đen: "Đen", trắng: "Trắng", bạc: "Bạc", xám: "Xám", đỏ: "Đỏ",
+    "xanh dương": "Xanh dương", "xanh lá": "Xanh lá", vàng: "Vàng",
+  };
+  return names[String(color || "").toLowerCase()] || color || "Chưa nhận diện";
+}
+
+function colorHex(color) {
+  const colors = {
+    black: "#343a40", white: "#f7f8fa", silver: "#b9c1cb", gray: "#737b86",
+    grey: "#737b86", red: "#d94a4a", blue: "#3979cb", green: "#38966f",
+    yellow: "#e9c64b", orange: "#e58b39", brown: "#885b42", purple: "#875ab2",
+    pink: "#df8cab", đen: "#343a40", trắng: "#f7f8fa", bạc: "#b9c1cb",
+    xám: "#737b86", đỏ: "#d94a4a", "xanh dương": "#3979cb",
+    "xanh lá": "#38966f", vàng: "#e9c64b", cam: "#e58b39", nâu: "#885b42",
+    tím: "#875ab2", hồng: "#df8cab",
+  };
+  return colors[String(color || "").toLowerCase()] || "#aab4c2";
+}
+
+function matchMethodName(method) {
+  const labels = {
+    vector: "Vector",
+    mutual: "Chọn nhau",
+    mutual_choice: "Chọn nhau",
+    manual: "Người xác nhận",
+    human: "Người xác nhận",
+    plate: "Biển số giống",
+    plate_match: "Biển số giống",
+    single_camera: "Một camera",
+  };
+  return labels[String(method || "").toLowerCase()] || method || "—";
+}
+
+function firstCropsByCamera(track) {
+  return track.events.slice().sort((left, right) => (
+    String(left.cam_id || "").localeCompare(String(right.cam_id || ""), undefined, { numeric: true })
+  )).slice(0, 3);
 }
 
 function overlapHasPair(overlap, cameraA, cameraB) {
@@ -128,8 +178,13 @@ function EmptyTrajectory({ title, description }) {
   );
 }
 
-export default function TrajectoryViewer({ batches, cameras, initialPlateText = "", onViewVideo }) {
-  const [filters, setFilters] = useState({ ...EMPTY_FILTERS, plate_text: initialPlateText });
+export default function TrajectoryViewer({ batches, cameras, initialPlateText = "", initialBatchId = "", initialGlobalId = "", onViewVideo, reloadKey }) {
+  const [filters, setFilters] = useState({
+    ...EMPTY_FILTERS,
+    plate_text: initialPlateText,
+    batch_id: initialBatchId,
+    global_id: initialGlobalId,
+  });
   const [appliedFilters, setAppliedFilters] = useState(null);
   const [tracks, setTracks] = useState([]);
   const [activeRun, setActiveRun] = useState(null);
@@ -152,6 +207,9 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
   const [playing, setPlaying] = useState(false);
   const [playbackIndex, setPlaybackIndex] = useState(0);
   const [videoError, setVideoError] = useState("");
+  const [trackPage, setTrackPage] = useState(0);
+  const [trackCropUrls, setTrackCropUrls] = useState({});
+  const [trackCropErrors, setTrackCropErrors] = useState({});
 
   const selectedBatchId = appliedFilters?.batch_id || "";
   const trackFromList = tracks.find((track) => track.key === selectedTrackKey) || null;
@@ -175,10 +233,18 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
   }, [batchDetails]);
 
   useEffect(() => {
-    if (batches.length && !batches.some((batch) => batch.batch_id === filters.batch_id)) {
+    if (!initialBatchId && batches.length && !batches.some((batch) => batch.batch_id === filters.batch_id)) {
       setFilters((current) => ({ ...current, batch_id: batches[0].batch_id }));
     }
-  }, [batches, filters.batch_id]);
+  }, [batches, filters.batch_id, initialBatchId]);
+
+  useEffect(() => {
+    setFilters((current) => ({
+      ...current,
+      ...(initialBatchId ? { batch_id: initialBatchId } : {}),
+      ...(initialGlobalId ? { global_id: initialGlobalId } : {}),
+    }));
+  }, [initialBatchId, initialGlobalId]);
 
   useEffect(() => {
     if (!selectedTrackKey || !appliedFilters) {
@@ -277,6 +343,39 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
     };
   }, [eventSignature]);
 
+  const trackPageCount = Math.max(1, Math.ceil(tracks.length / 20));
+  const visibleTracks = tracks.slice(trackPage * 20, (trackPage + 1) * 20);
+  const trackCropSignature = visibleTracks.map((track) => (
+    `${track.key}:${firstCropsByCamera(track).map((event) => `${event.event_id}:${event.image_path || ""}`).join(",")}`
+  )).join("|");
+
+  useEffect(() => {
+    if (!trackCropSignature) {
+      setTrackCropUrls({});
+      return undefined;
+    }
+    let active = true;
+    const objectUrls = [];
+    setTrackCropUrls({});
+    setTrackCropErrors({});
+    visibleTracks.forEach((track) => {
+      firstCropsByCamera(track).forEach((event) => {
+        if (!event.image_path) return;
+        getAuthenticatedBlobUrl(event.image_path).then((url) => {
+          objectUrls.push(url);
+          if (active) setTrackCropUrls((current) => ({ ...current, [event.event_id]: url }));
+          else URL.revokeObjectURL(url);
+        }).catch((imageError) => {
+          if (active) setTrackCropErrors((current) => ({ ...current, [event.event_id]: imageError.message }));
+        });
+      });
+    });
+    return () => {
+      active = false;
+      objectUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [trackCropSignature]);
+
   useEffect(() => {
     if (!playing) return undefined;
     if (playbackIndex >= cameraPlaybackEvents.length) {
@@ -288,9 +387,10 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
     return () => window.clearTimeout(timer);
   }, [playing, playbackIndex, cameraPlaybackEvents]);
 
-  const search = useCallback(async (event) => {
+  const search = useCallback(async (event, filterOverride) => {
     event?.preventDefault();
-    if (!filters.batch_id) {
+    const activeFilters = filterOverride || filters;
+    if (!activeFilters.batch_id) {
       setError("Chọn Batch để tra cứu phương tiện và lộ trình.");
       return;
     }
@@ -307,15 +407,22 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
     setActiveMode(null);
     setPlaying(false);
     const queryFilters = {
-      batch_id: filters.batch_id,
-      plate_text: filters.plate_text.trim(),
-      global_id: filters.global_id.trim(),
-      vehicle_type: filters.vehicle_type,
-      mode: filters.mode === "active" ? undefined : filters.mode,
+      batch_id: activeFilters.batch_id,
+      plate_text: activeFilters.plate_text.trim(),
+      global_id: activeFilters.global_id.trim(),
+      vehicle_type: activeFilters.vehicle_type,
+      color: activeFilters.color,
+      cam_id: activeFilters.cam_id,
+      minCameraCount: Number(activeFilters.minCameraCount) || 1,
+      match_method: activeFilters.match_method,
+      start_time: activeFilters.start_time,
+      end_time: activeFilters.end_time,
+      mode: activeFilters.mode === "active" ? undefined : activeFilters.mode,
     };
     try {
       const result = await listVehicleTracks(queryFilters);
       setTracks(result.tracks);
+      setTrackPage(0);
       setActiveRun(result.activeRun);
       setActiveMode(result.activeMode);
       setAppliedFilters(queryFilters);
@@ -332,6 +439,34 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
       setLoading(false);
     }
   }, [filters]);
+
+  function clearFilters() {
+    const cleared = {
+      ...EMPTY_FILTERS,
+      batch_id: filters.batch_id || batches[0]?.batch_id || "",
+    };
+    setFilters(cleared);
+    search(null, cleared);
+  }
+
+  useEffect(() => {
+    if (!reloadKey || !appliedFilters) return;
+    let active = true;
+    listVehicleTracks(appliedFilters).then((result) => {
+      if (!active) return;
+      setTracks(result.tracks);
+      setActiveRun(result.activeRun);
+      setActiveMode(result.activeMode);
+      setTrackPage(0);
+    }).catch((loadError) => {
+      if (active) setError(loadError.message);
+    });
+    return () => { active = false; };
+  }, [reloadKey]);
+
+  useEffect(() => {
+    setTrackPage((page) => Math.min(page, Math.max(0, trackPageCount - 1)));
+  }, [trackPageCount]);
 
   function chooseTrack(trackKey) {
     setSelectedTrackKey(trackKey);
@@ -430,7 +565,7 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
         <div>
           <span className="eyebrow">TRUY VẾT ĐA CAMERA</span>
           <h1>Vẽ lộ trình phương tiện</h1>
-          <p className="muted">Theo dõi chuỗi sự kiện và tuyến di chuyển theo dữ liệu Backend v2.2.0.</p>
+          <p className="muted">Theo dõi chuỗi sự kiện, đặc điểm phương tiện và tuyến di chuyển qua các camera.</p>
           <small className="trajectory-run-note">Trajectory Viewer luôn hiển thị lộ trình theo match-run đang active</small>
         </div>
         {activeRun && <span className="trajectory-run-badge">Match run v{activeRun.run_version} · {activeMode || "unknown"}</span>}
@@ -463,32 +598,76 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
               <option value="bus">Xe buýt</option>
             </select>
           </label>
+          <label>Màu xe
+            <input onChange={(event) => setFilters({ ...filters, color: event.target.value })} placeholder="Ví dụ: trắng" value={filters.color} />
+          </label>
+          <label>Đi qua camera
+            <select onChange={(event) => setFilters({ ...filters, cam_id: event.target.value })} value={filters.cam_id}>
+              <option value="">Tất cả camera</option>
+              {cameras.map((camera) => <option key={camera.cam_id} value={camera.cam_id}>{camera.cam_name || camera.cam_id}</option>)}
+            </select>
+          </label>
+          <label>Số camera ≥
+            <input max="50" min="1" onChange={(event) => setFilters({ ...filters, minCameraCount: event.target.value })} type="number" value={filters.minCameraCount} />
+          </label>
+          <label>Cách ghép
+            <select onChange={(event) => setFilters({ ...filters, match_method: event.target.value })} value={filters.match_method}>
+              <option value="">Tất cả</option>
+              <option value="vector">Vector</option>
+              <option value="mutual">Chọn nhau</option>
+              <option value="manual">Người xác nhận</option>
+              <option value="plate">Biển số giống</option>
+              <option value="single_camera">Một camera</option>
+            </select>
+          </label>
+          <label>Từ giờ
+            <input onChange={(event) => setFilters({ ...filters, start_time: event.target.value })} type="datetime-local" value={filters.start_time} />
+          </label>
+          <label>Đến giờ
+            <input onChange={(event) => setFilters({ ...filters, end_time: event.target.value })} type="datetime-local" value={filters.end_time} />
+          </label>
           <label>Chế độ ghép
             <select onChange={(event) => setFilters({ ...filters, mode: event.target.value })} value={filters.mode}>
-              <option value="active">Match run active</option>
+              <option value="active">Match run đang hoạt động</option>
               <option value="hybrid">Hybrid</option>
               <option value="single">Single</option>
             </select>
           </label>
+        </div>
+        <div className="trajectory-filter-actions">
           <button className="button button-primary trajectory-search-button" disabled={loading} type="submit">
             {loading ? <LoaderCircle className="spin" size={16} /> : <Search size={16} />} Tra cứu
           </button>
+          <button className="button button-secondary trajectory-search-button" disabled={loading} onClick={clearFilters} type="button">Xóa lọc</button>
         </div>
         {error && <div className="inline-error"><AlertCircle size={15} />{error}</div>}
         {notice && <div className="trajectory-info-notice"><AlertCircle size={15} />{notice}</div>}
       </form>
 
       {tracks.length > 0 && <div className="panel trajectory-selection-panel">
-        <label>Phương tiện khớp bộ lọc
-          <select onChange={(event) => chooseTrack(event.target.value)} value={selectedTrackKey}>
-            {tracks.map((track) => (
-              <option key={track.key} value={track.key}>
-                {track.plate_text || "Chưa nhận diện"} · {track.global_id || track.vehicle_id || "Không có ID"} · {track.camera_count} camera
-              </option>
-            ))}
-          </select>
-        </label>
-        <span>{tracks.length} kết quả</span>
+        <div className="trajectory-selection-heading"><div><strong>Phương tiện khớp bộ lọc</strong><span>{tracks.length} kết quả · 20 thẻ/trang</span></div>
+          <div className="gallery-pagination">
+            <button className="button button-secondary button-small" disabled={trackPage === 0} onClick={() => setTrackPage((page) => page - 1)} type="button">Trước</button>
+            <span>Trang {trackPage + 1}/{trackPageCount}</span>
+            <button className="button button-secondary button-small" disabled={trackPage + 1 >= trackPageCount} onClick={() => setTrackPage((page) => page + 1)} type="button">Sau</button>
+          </div>
+        </div>
+        <div className="vehicle-track-grid">
+          {visibleTracks.map((track) => (
+            <button className={selectedTrackKey === track.key ? "vehicle-track-card selected" : "vehicle-track-card"} key={track.key} onClick={() => chooseTrack(track.key)} type="button">
+              <span className="vehicle-track-card-heading"><strong>{track.global_id || track.vehicle_id || "Phương tiện"}</strong><span>{track.camera_count} camera</span></span>
+              <span className="vehicle-track-meta">{track.plate_text || "Chưa nhận diện"} · {track.vehicle_type || "Chưa phân loại"}</span>
+              <span className="vehicle-track-color"><i style={{ backgroundColor: colorHex(track.color) }} />{colorName(track.color)}</span>
+              <span className="vehicle-track-meta">{matchMethodName(track.match_method)}</span>
+              <span className="vehicle-track-crops">{firstCropsByCamera(track).map((event) => (
+                <span key={event.event_id}>
+                  {trackCropUrls[event.event_id] ? <img alt={`Crop ${event.cam_id}`} src={trackCropUrls[event.event_id]} /> : <i title={trackCropErrors[event.event_id] || "Đang tải ảnh crop"} />}
+                  <small>{event.cam_id || "Camera"}</small>
+                </span>
+              ))}</span>
+            </button>
+          ))}
+        </div>
       </div>}
 
       {trajectoryLoading && <div className="panel trajectory-loading"><LoaderCircle className="spin" size={20} /> Đang tải chuỗi sự kiện…</div>}
@@ -501,14 +680,19 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
           <article className="trajectory-summary-card trajectory-id-card">
             <span>GLOBAL ID</span><strong>{displayTrack.global_id || "Chưa có Global ID"}</strong>
             <small>Batch {displayTrack.batch_id || "—"}</small>
+            <small className="trajectory-mode-chip">Match Run · {activeMode || activeRun?.params?.mode || "unknown"}</small>
           </article>
           <article className="trajectory-summary-card">
             <span>BIỂN SỐ OCR</span><strong>{displayTrack.plate_text || "Chưa nhận diện"}</strong>
-            <small>{displayTrack.plate_text ? "Kết quả nhận diện" : "Backend trả về null"}</small>
+            <small>{displayTrack.plate_text ? "Kết quả nhận diện" : "Không đọc được biển số"}</small>
           </article>
           <article className="trajectory-summary-card">
             <span>LOẠI XE</span><strong>{displayTrack.vehicle_type || "Chưa phân loại"}</strong>
             <small><Camera size={13} /> {displayTrack.camera_count} camera đi qua</small>
+          </article>
+          <article className="trajectory-summary-card">
+            <span>MÀU XE</span><strong className="trajectory-color-value"><i style={{ backgroundColor: colorHex(displayTrack.color) }} />{colorName(displayTrack.color)}</strong>
+            <small>{displayTrack.color ? "Màu phổ biến nhất trong các sự kiện" : "Chưa nhận diện"}</small>
           </article>
           <article className="trajectory-summary-card">
             <span>THỜI GIAN HÀNH TRÌNH</span><strong>{formatDuration(displayTrack.duration_seconds)}</strong>
@@ -557,12 +741,12 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
                   const midpointY = (edge.from.y + edge.to.y) / 2;
                   return <g key={edge.key}>
                     <line className={edge.configuredRoute ? "trajectory-edge" : "trajectory-edge trajectory-edge-unconfigured"} markerEnd="url(#trajectory-arrow)" x1={edge.from.x} x2={edge.to.x} y1={edge.from.y} y2={edge.to.y} />
-                    <text className="trajectory-edge-label" textAnchor="middle" x={midpointX} y={midpointY - 20}>{Number.isFinite(edge.travelSeconds) ? `${edge.travelSeconds.toFixed(1)}s` : "—"}</text>
+                    <text className="trajectory-edge-label" textAnchor="middle" x={midpointX} y={midpointY - 20}>{edge.travelSeconds < 0 ? "Thấy cùng lúc (chồng thời gian)" : Number.isFinite(edge.travelSeconds) ? `${edge.travelSeconds.toFixed(1)}s` : "—"}</text>
                     <text className="trajectory-edge-score" textAnchor="middle" x={midpointX} y={midpointY - 5}>score {displayScore(edge.score)}</text>
                     <text className="trajectory-edge-route" textAnchor="middle" x={midpointX} y={midpointY + 11}>
                       {edge.configuredRoute ? `${edge.configuredRoute.min_s}–${edge.configuredRoute.max_s}s giới hạn` : "chưa cấu hình tuyến"}
                     </text>
-                    {edge.allowOverlap && <g className="overlap-tag" transform={`translate(${midpointX - 40},${midpointY + 21})`}><rect height="18" rx="8" width="80" /><text textAnchor="middle" x="40" y="12">allow_overlap</text></g>}
+                    {edge.allowOverlap && <g className="overlap-tag" transform={`translate(${midpointX - 47},${midpointY + 21})`}><rect height="18" rx="8" width="94" /><text textAnchor="middle" x="47" y="12">Vùng nhìn chồng lấn</text></g>}
                   </g>;
                 })}
                 {cameraIds.map((cameraId, index) => {
@@ -584,7 +768,7 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
               viewBox={`0 0 800 ${mapHeight}`}
               xmlns="http://www.w3.org/2000/svg"
             >
-              <defs><marker id="map-arrow" markerHeight="8" markerWidth="8" orient="auto" refX="7" refY="4"><path d="M0,0 L8,4 L0,8 z" fill="#4a8fe5" /></marker></defs>
+              <defs><marker id="map-arrow" markerHeight="8" markerWidth="8" orient="auto" refX="7" refY="4"><path d="M0,0 L8,4 L0,8 z" fill="#e65100" /></marker></defs>
               <path className="trajectory-map-route" d={mapRoute.map((point, index) => `${index ? "L" : "M"} ${point.x} ${point.y}`).join(" ")} markerEnd="url(#map-arrow)" />
               {mapRoute.map((point, index) => {
                 const active = events.some((item) => item.event_id === selectedEventId && item.cam_id === point.cameraId);
@@ -602,7 +786,7 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
           </div>}
           {visualTab === "topology" && topologyError && <div className="trajectory-info-notice"><AlertCircle size={13} /> Không tải được cấu hình Topology: {topologyError}</div>}
           {visualTab === "topology" && !topology && !topologyError && <div className="map-coordinate-note">
-            <AlertCircle size={13} /> Batch chưa gắn phiên bản Topology; node vẫn hiển thị theo thứ tự sự kiện, không có badge allow_overlap.
+            <AlertCircle size={13} /> Batch chưa gắn phiên bản Topology; chưa khai báo vùng nhìn chồng giữa các camera.
           </div>}
           <div className="trajectory-legend">
             <span><i className="legend-node" /> Camera / node</span><span><i className="legend-overlap" /> Cặp camera overlap từ Topology</span>
@@ -617,19 +801,22 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
           </div>
           {events.length ? <div className="table-scroll">
             <table className="trajectory-events-table">
-              <thead><tr><th>Thời gian (UTC+7)</th><th>Camera</th><th>Biển số OCR</th><th>Loại xe</th><th>Match score</th><th>Ảnh / Video</th></tr></thead>
+              <thead><tr><th>Thời gian (UTC+7)</th><th>Camera</th><th>Biển số OCR</th><th>Loại xe</th><th>Màu xe</th><th>Match score</th><th>Ảnh / Video</th></tr></thead>
               <tbody>{events.map((event, index) => (
                 <tr className={event.event_id === selectedEventId ? "trajectory-event-selected" : ""} key={event.event_id} onClick={() => chooseEvent(event)}>
                   <td><span className="trajectory-sequence">{index + 1}</span>{formatTime(event.timestamp)}</td>
                   <td><strong>{event.cam_name || event.cam_id || "Camera không rõ"}</strong><small>{event.cam_id || "—"}</small></td>
                   <td>{event.plate_text || "Chưa nhận diện"}</td>
                   <td>{event.vehicle_type || "—"}</td>
+                  <td><span className="trajectory-color-value"><i style={{ backgroundColor: colorHex(event.color) }} />{colorName(event.color)}</span></td>
                   <td>{displayScore(event.match_score)}</td>
                   <td><div className="trajectory-event-actions">
-                    <button className="button button-secondary button-small" disabled={!cropUrls[event.event_id]} onClick={(clickEvent) => {
+                    <button aria-label={`Phóng to ảnh crop ${event.cam_id || ""}`} className="trajectory-inline-crop" disabled={!cropUrls[event.event_id]} onClick={(clickEvent) => {
                       clickEvent.stopPropagation();
                       setCropEventId(event.event_id);
-                    }} type="button"><Image size={13} /> Crop</button>
+                    }} type="button">
+                      {cropUrls[event.event_id] ? <img alt={`Crop ${event.cam_id || ""}`} src={cropUrls[event.event_id]} /> : <span>{cropErrors[event.event_id] ? "Ảnh lỗi" : "Đang tải"}</span>}
+                    </button>
                     <button className="button button-secondary button-small" onClick={(clickEvent) => {
                       clickEvent.stopPropagation();
                       openEventVideo(event);
