@@ -47,6 +47,7 @@ DEFAULTS = {
                'cross_view': {'model': 'siglip2_base_p16_224', 'thr_auto': 0.90, 'thr_candidate': 0.81},
                'unknown_view': 'same_view',     # camera chưa rõ hướng nhìn → chấm như cùng hướng (FastReID)
                'ambiguous_margin': 0.4},        # trên thang chung
+    'mutual': {'enabled': False, 'floor': -0.5, 'margin': 0.5},   # luật "chọn nhau" (mục 6 ở đầu file)
     'plate': {'enabled': False, 'min_conf': 0.80, 'max_diff': 1, 'bonus': 0.30},
     'color': {'enabled': False, 'min_conf': 0.70,
               'groups': [['white', 'silver', 'gray'], ['black'], ['red', 'orange', 'brown'], ['yellow'],
@@ -285,6 +286,33 @@ class Matcher:
         S[~has, :] = np.nan; S[:, ~has] = np.nan                         # không có vector: chưa biết điểm
         return S, has, AUTO, CAND
 
+    def mutual_boost(self, S, OK, cam, single):
+        """Luật "chọn nhau" (mục 6 đầu file). Trả về (S đã nâng, danh sách cặp (i, j) được nâng)."""
+        c, m = self.c, self.c['mutual']
+        U = scale(S, c['thr_auto'], c['thr_candidate']) if single else S    # luôn xét trên thang chung
+        top = c['thr_auto'] if single else 1.0
+        S, N, cams = S.copy(), len(cam), sorted(set(cam))
+        best = {}                                                        # (i, camera khác) → (j tốt nhất, điểm 1, điểm 2)
+        for i in range(N):
+            for cb in cams:
+                if cb == cam[i]:
+                    continue
+                js = np.where((cam == cb) & OK[i])[0]
+                if not len(js):
+                    continue
+                sc = np.nan_to_num(U[i, js], nan=-9.0); o = np.argsort(-sc, kind='stable')
+                best[(i, cb)] = (int(js[o[0]]), float(sc[o[0]]), float(sc[o[1]]) if len(o) > 1 else -9.0)
+        boosted = []
+        for (i, cb), (j, b1, b2) in best.items():
+            if i > j:
+                continue
+            r = best.get((j, cam[i]))
+            if r is None or r[0] != i:
+                continue
+            if m['floor'] <= b1 < 1.0 and b1 - b2 >= m['margin'] and r[1] - r[2] >= m['margin']:
+                S[i, j] = S[j, i] = top; boosted.append((i, j))
+        return S, boosted
+
     # ---------- ghép ----------
     def run(self, TL, decisions=None):
         c, N = self.c, len(TL)
@@ -312,6 +340,12 @@ class Matcher:
                 must.append((i, j))
             elif d['decision'] == 'different':
                 OK[i, j] = OK[j, i] = False; cannot.add((min(i, j), max(i, j)))
+        # luật "chọn nhau": sau khi áp quyết định "different" của người duyệt (OK đã cấm các cặp đó)
+        if c['mutual']['enabled']:
+            S, boosted = self.mutual_boost(S, OK, cam, AUTO is None)
+            for i, j in boosted:
+                WHY.setdefault((min(i, j), max(i, j)), 'chọn nhau')
+            self.mutual_pairs = len(boosted)
         owner = list(range(N)); mem = {i: [i] for i in range(N)}; method = {}
 
         def mean_s(ma, mb):
@@ -394,6 +428,7 @@ class Matcher:
             cd['global_id_a'], cd['global_id_b'] = gid_of[cd['tracklet_a']], gid_of[cd['tracklet_b']]
         multi = [v for v in vehicles if len(v['cameras']) > 1]
         summary = {'tracklets': N, 'co_vector': int(has.sum()), 'xe': len(vehicles), 'xe_qua_nhieu_camera': len(multi),
+                   'cap_chon_nhau': getattr(self, 'mutual_pairs', 0),
                    'ung_vien': len(cand), 'quyet_dinh_da_ap': len(must) + len(cannot)}
         return {'schema': 'match-1.0', 'created_at': datetime.now().astimezone().isoformat(timespec='seconds'),
                 'params': self.c, 'summary': summary, 'vehicles': vehicles, 'tracklet_to_global': gid_of,

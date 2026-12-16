@@ -40,7 +40,7 @@ DEFAULT_ADMIN_PASSWORD = _required_env("DEFAULT_ADMIN_PASSWORD")
 _raw_origins = os.getenv("CORS_ORIGINS", "*").strip()
 CORS_ORIGINS = ["*"] if _raw_origins == "*" else [o.strip() for o in _raw_origins.split(",") if o.strip()]
 
-MATCH_PLATE_ENABLED = os.getenv("MATCH_PLATE_ENABLED", "true").strip().lower() == "true"
+MATCH_PLATE_ENABLED = os.getenv("MATCH_PLATE_ENABLED", "false").strip().lower() == "true"
 
 MAX_CAMERAS = int(os.getenv("MAX_CAMERAS", "10"))
 MAX_PENDING_JOBS = int(os.getenv("MAX_PENDING_JOBS", "10"))
@@ -50,6 +50,6 @@ HEARTBEAT_OFFLINE_SEC = int(os.getenv("HEARTBEAT_OFFLINE_SEC", "90"))
 JOB_TIMEOUT_SEC = int(os.getenv("JOB_TIMEOUT_SEC", "2700"))
 JOB_MAX_RETRIES = int(os.getenv("JOB_MAX_RETRIES", "3"))
 
-MATCH_THR_AUTO = float(os.getenv("MATCH_THR_AUTO", "0.55"))
+MATCH_THR_AUTO = float(os.getenv("MATCH_THR_AUTO", "0.50"))
 MATCH_THR_CANDIDATE = float(os.getenv("MATCH_THR_CANDIDATE", "0.40"))
-MATCH_MAX_GAP_S = int(os.getenv("MATCH_MAX_GAP_S", "60"))
+MATCH_MAX_GAP_S = int(os.getenv("MATCH_MAX_GAP_S", "30"))

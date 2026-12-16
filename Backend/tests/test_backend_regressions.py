@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException, Request
 from starlette.datastructures import UploadFile
+import numpy as np
 
 APP_DIR = Path(__file__).resolve().parents[1] / "App"
 sys.path.insert(0, str(APP_DIR))
@@ -28,10 +29,96 @@ import models
 import schemas
 from auth import create_video_stream_token, get_current_user_for_video_stream
 from database import SessionLocal, engine
-from services.tracking_logic import now_vn_naive
+from services.matching import Matcher
+from services.tracking_logic import (
+    HYBRID_033,
+    MUTUAL_033,
+    build_matching_config,
+    now_vn_naive,
+)
 
 
 class BackendRegressionTests(unittest.TestCase):
+    def test_match_run_request_defaults_to_hybrid_without_plate(self):
+        request = schemas.MatchRunRequest()
+        self.assertEqual(request.mode, "hybrid")
+        self.assertIs(request.plate_enabled, False)
+
+    def test_build_matching_config_uses_engine_033_defaults(self):
+        config = build_matching_config(
+            None,
+            {"CAM1": "front", "CAM2": "rear"},
+            [],
+            [],
+            ["fastreid_sbs_r50ibn_veri"],
+        )
+
+        self.assertEqual(config["mode"], "hybrid")
+        self.assertEqual(config["hybrid"], HYBRID_033)
+        self.assertEqual(config["mutual"], MUTUAL_033)
+        self.assertEqual(config["plate"], {"enabled": False})
+        self.assertEqual(config["color"], {"enabled": False})
+
+    def test_matcher_runs_with_configured_fastreid_vector_only(self):
+        model = "fastreid_sbs_r50ibn_veri"
+        config = build_matching_config(
+            None,
+            {"CAM1": "front", "CAM2": "rear"},
+            [],
+            [],
+            [model],
+        )
+        tracklets = [
+            {
+                "tracklet_id": "tracklet-a",
+                "camera_id": "CAM1",
+                "vehicle_type": "car",
+                "color": None,
+                "color_conf": None,
+                "plate_text": None,
+                "plate_conf": None,
+                "entry_edge": None,
+                "exit_edge": None,
+                "crop_file": None,
+                "is_moving": True,
+                "video_id": "video-a",
+                "src": None,
+                "t_start": "2026-01-01T10:00:00+07:00",
+                "t_end": "2026-01-01T10:00:01+07:00",
+                "t0": 0.0,
+                "t1": 1.0,
+                "vec": np.array([1.0, 0.0], dtype=np.float32),
+                "reid_model": model,
+                "n_crops": 1,
+            },
+            {
+                "tracklet_id": "tracklet-b",
+                "camera_id": "CAM2",
+                "vehicle_type": "car",
+                "color": None,
+                "color_conf": None,
+                "plate_text": None,
+                "plate_conf": None,
+                "entry_edge": None,
+                "exit_edge": None,
+                "crop_file": None,
+                "is_moving": True,
+                "video_id": "video-b",
+                "src": None,
+                "t_start": "2026-01-01T10:00:02+07:00",
+                "t_end": "2026-01-01T10:00:03+07:00",
+                "t0": 2.0,
+                "t1": 3.0,
+                "vec": np.array([1.0, 0.0], dtype=np.float32),
+                "reid_model": model,
+                "n_crops": 1,
+            },
+        ]
+
+        result = Matcher(config).run(tracklets)
+
+        self.assertIn("cap_chon_nhau", result["summary"])
+
     def setUp(self):
         models.Base.metadata.drop_all(bind=engine)
         models.Base.metadata.create_all(bind=engine)

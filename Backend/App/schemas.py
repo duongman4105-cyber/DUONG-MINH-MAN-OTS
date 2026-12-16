@@ -73,9 +73,9 @@ class MatchDecisionRequest(BaseModel):
 
 
 class MatchRunRequest(BaseModel):
-    mode: Literal["single", "hybrid"] = "single"
+    mode: Literal["single", "hybrid"] = "hybrid"
     reid_model: Optional[str] = Field(default=None, min_length=1, max_length=120)
-    plate_enabled: bool = True
+    plate_enabled: bool = False
 
 
 class JobNextRequest(BaseModel):

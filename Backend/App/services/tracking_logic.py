@@ -49,6 +49,16 @@ def run_engine_matching(
     return result
 
 
+# Cấu hình ghép đã đo: engine 0.3.3, cấu hình A + chọn nhau (32/54 trên 18 xe GT đợt 26/11)
+HYBRID_033 = {
+    "same_view":  {"model": "fastreid_sbs_r50ibn_veri", "thr_auto": 0.50, "thr_candidate": 0.40},
+    "cross_view": {"model": "fastreid_sbs_r50ibn_veri", "thr_auto": 0.55, "thr_candidate": 0.45},
+    "unknown_view": "cross_view",
+    "ambiguous_margin": 0.4,
+}
+MUTUAL_033 = {"enabled": True, "floor": -0.5, "margin": 0.5}
+
+
 def build_matching_config(
     match_options: Optional[Dict[str, Any]],
     views: Dict[str, str],
@@ -64,12 +74,14 @@ def build_matching_config(
         "thr_auto": MATCH_THR_AUTO,
         "thr_candidate": MATCH_THR_CANDIDATE,
         "max_gap_s": MATCH_MAX_GAP_S,
-        "mode": options.get("mode", "single"),
+        "mode": options.get("mode", "hybrid"),
         "reid_model": reid_model,
-        "hybrid": Matcher().c["hybrid"],
+        "hybrid": HYBRID_033,
+        "mutual": MUTUAL_033,
         "plate": {
-            "enabled": options.get("plate_enabled", MATCH_PLATE_ENABLED),
+            "enabled": options.get("plate_enabled", False),
         },
+        "color": {"enabled": False},
         "views": views,
         "links": {
             "enabled": bool(routes or overlaps),
