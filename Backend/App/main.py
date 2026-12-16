@@ -10,7 +10,7 @@ import os
 import shutil
 import subprocess
 import threading
-from typing import Optional
+from typing import Literal, Optional
 
 from dotenv import dotenv_values
 from fastapi import (
@@ -32,6 +32,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.requests import ClientDisconnect
 
 import models
 import schemas
@@ -715,6 +716,53 @@ def update_user(
     return {"status": "success", "id": target.id, "role": target.role, "is_active": target.is_active}
 
 
+@app.delete("/api/v1/users/{user_id}", tags=["Auth & Users"])
+def delete_user(
+    user_id: int,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.query(models.User).filter(models.User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
+    if target.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Không thể tự xóa tài khoản đang đăng nhập")
+    if target.role == "admin":
+        other_active_admins = (
+            db.query(models.User)
+            .filter(
+                models.User.role == "admin",
+                models.User.is_active.is_(True),
+                models.User.id != target.id,
+            )
+            .count()
+        )
+        if other_active_admins == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Không thể xóa quản trị viên hoạt động cuối cùng",
+            )
+
+    deleted_username = target.username
+    deleted_role = target.role
+    db.query(models.AuditLog).filter(
+        models.AuditLog.user_id == target.id
+    ).update({models.AuditLog.user_id: None}, synchronize_session=False)
+    db.delete(target)
+    log_audit(
+        db,
+        action="DELETE_USER",
+        user=current_user,
+        target_type="user",
+        target_id=str(user_id),
+        detail={"deleted_username": deleted_username, "role": deleted_role},
+        request=request,
+    )
+    db.commit()
+    return {"status": "success", "deleted_user_id": user_id}
+
+
 @app.get("/api/v1/audit-logs", tags=["Auth & Users"])
 def list_audit_logs(
     action: Optional[str] = Query(None),
@@ -801,6 +849,64 @@ def create_camera(
     log_audit(db, action="CREATE_CAMERA", user=current_user, target_type="camera", target_id=cam.cam_id, request=request)
     db.commit()
     return {"status": "success", "camera": cam}
+
+
+@app.delete("/api/v1/cameras/{cam_id}", tags=["Cameras"])
+def delete_camera(
+    cam_id: str,
+    request: Request,
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    camera = db.query(models.Camera).filter(models.Camera.cam_id == cam_id).first()
+    if not camera:
+        raise HTTPException(status_code=404, detail="Không tìm thấy camera")
+    camera_config_ids = db.query(models.CameraConfigVersion.id).filter(
+        models.CameraConfigVersion.camera_id == cam_id
+    )
+    has_jobs = (
+        db.query(models.Job.job_id)
+        .filter(
+            or_(
+                models.Job.camera_id == cam_id,
+                models.Job.camera_config_version_id.in_(camera_config_ids),
+            )
+        )
+        .first()
+        is not None
+    )
+    has_events = (
+        db.query(models.Event.event_id)
+        .filter(models.Event.cam_id == cam_id)
+        .first()
+        is not None
+    )
+    if has_jobs or has_events:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Không thể xóa camera đang có video hoặc sự kiện trong hệ thống. "
+                "Vui lòng xóa các Batch liên quan trước."
+            ),
+        )
+
+    db.query(models.CameraConfigVersion).filter(
+        models.CameraConfigVersion.camera_id == cam_id
+    ).delete(synchronize_session=False)
+    db.query(models.FeatureVector).filter(
+        models.FeatureVector.cam_id == cam_id
+    ).delete(synchronize_session=False)
+    db.delete(camera)
+    log_audit(
+        db,
+        action="DELETE_CAMERA",
+        user=current_user,
+        target_type="camera",
+        target_id=cam_id,
+        request=request,
+    )
+    db.commit()
+    return {"status": "success", "deleted_cam_id": cam_id}
 
 
 def _camera_config_response(config):
@@ -1600,7 +1706,11 @@ def upload_video_job(
             save_path.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="File video rỗng (0 byte).")
     except HTTPException:
+        save_path.unlink(missing_ok=True)
         raise
+    except ClientDisconnect as error:
+        save_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=499, detail="Client đã hủy tải video.") from error
     except Exception as e:
         save_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Lỗi lưu file video: {e}")
@@ -2309,6 +2419,34 @@ def list_match_candidates(
     return {"status": "success", "total": len(data), "data": data}
 
 
+@app.get("/api/v1/batches/{batch_id}/decisions", tags=["Matching Review"])
+def list_match_decisions(
+    batch_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first():
+        raise HTTPException(status_code=404, detail="Không tìm thấy batch")
+    rows = (
+        db.query(models.MatchDecision)
+        .filter(models.MatchDecision.batch_id == batch_id)
+        .order_by(models.MatchDecision.updated_at.desc())
+        .all()
+    )
+    data = [
+        {
+            "id": row.id,
+            "tracklet_a": row.tracklet_a,
+            "tracklet_b": row.tracklet_b,
+            "decision": row.decision,
+            "decided_by": row.decided_by,
+            "updated_at": to_vn_iso(row.updated_at),
+        }
+        for row in rows
+    ]
+    return {"status": "success", "total": len(rows), "data": data}
+
+
 def _store_match_decision(
     db: Session,
     batch_id: str,
@@ -2565,6 +2703,8 @@ def search_events(
     batch_id: Optional[str] = Query(None, description="Lọc theo đợt quay"),
     vehicle_type: Optional[str] = Query(None, description="Lọc loại xe"),
     color: Optional[str] = Query(None, description="Lọc màu xe"),
+    match_method: Optional[str] = Query(None),
+    sort: Literal["asc", "desc"] = Query("asc"),
     start_time: Optional[datetime] = Query(None),
     end_time: Optional[datetime] = Query(None),
     limit: int = Query(50, ge=1, le=200),
@@ -2591,13 +2731,20 @@ def search_events(
             query = query.filter(models.Vehicle.vehicle_type == vehicle_type.strip())
         if color:
             query = query.filter(models.Vehicle.color.ilike(f"%{color.strip()}%"))
+        if match_method is not None:
+            query = query.filter(models.Event.match_method == match_method.strip())
         if start_time:
             query = query.filter(models.Event.timestamp >= parse_vn_naive(start_time))
         if end_time:
             query = query.filter(models.Event.timestamp <= parse_vn_naive(end_time))
 
         total = query.count()
-        results = query.order_by(models.Event.timestamp.asc()).offset(offset).limit(limit).all()
+        order_by = (
+            models.Event.timestamp.desc()
+            if sort == "desc"
+            else models.Event.timestamp.asc()
+        )
+        results = query.order_by(order_by).offset(offset).limit(limit).all()
 
         filters = {
             k: v
@@ -2608,10 +2755,15 @@ def search_events(
                 "batch_id": batch_id,
                 "vehicle_type": vehicle_type,
                 "color": color,
+                "match_method": match_method,
+                "start_time": start_time.isoformat() if start_time else None,
+                "end_time": end_time.isoformat() if end_time else None,
             }.items()
-            if v
+            if v is not None and (not isinstance(v, str) or v.strip())
         }
-        if filters:
+        if match_method is not None:
+            filters["match_method"] = match_method.strip()
+        if filters and offset == 0:
             log_audit(
                 db,
                 action="SEARCH_EVENTS",

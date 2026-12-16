@@ -4,6 +4,7 @@ import math
 import threading
 import uuid
 import zipfile
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -70,14 +71,26 @@ def build_matching_config(
     reid_model = options.get("reid_model")
     if not reid_model and declared_models:
         reid_model = declared_models[0]
-    return {
+    hybrid = deepcopy(HYBRID_033)
+    mutual = deepcopy(MUTUAL_033)
+    for view_name in ("same_view", "cross_view"):
+        for threshold_name in ("thr_auto", "thr_candidate"):
+            option_name = f"{view_name}_{threshold_name}"
+            value = options.get(option_name)
+            if value is not None:
+                hybrid[view_name][threshold_name] = value
+    mutual_enabled = options.get("mutual_enabled")
+    if mutual_enabled is not None:
+        mutual["enabled"] = mutual_enabled
+
+    config = {
         "thr_auto": MATCH_THR_AUTO,
         "thr_candidate": MATCH_THR_CANDIDATE,
         "max_gap_s": MATCH_MAX_GAP_S,
         "mode": options.get("mode", "hybrid"),
         "reid_model": reid_model,
-        "hybrid": HYBRID_033,
-        "mutual": MUTUAL_033,
+        "hybrid": hybrid,
+        "mutual": mutual,
         "plate": {
             "enabled": options.get("plate_enabled", False),
         },
@@ -89,6 +102,11 @@ def build_matching_config(
             "allow_overlap": overlaps or False,
         },
     }
+    if options.get("max_gap_s") is not None:
+        config["max_gap_s"] = options["max_gap_s"]
+    if options.get("type_mode") is not None:
+        config["type"] = options["type_mode"]
+    return config
 
 
 def now_vn() -> datetime:

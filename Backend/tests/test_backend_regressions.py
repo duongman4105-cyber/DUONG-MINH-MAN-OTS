@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException, Request
 from starlette.datastructures import UploadFile
+from starlette.requests import ClientDisconnect
 import numpy as np
 
 APP_DIR = Path(__file__).resolve().parents[1] / "App"
@@ -58,6 +59,62 @@ class BackendRegressionTests(unittest.TestCase):
         self.assertEqual(config["mutual"], MUTUAL_033)
         self.assertEqual(config["plate"], {"enabled": False})
         self.assertEqual(config["color"], {"enabled": False})
+
+    def test_match_run_advanced_options_override_copied_engine_config(self):
+        config = build_matching_config(
+            {
+                "max_gap_s": 45,
+                "mutual_enabled": False,
+                "type_mode": "strict",
+                "same_view_thr_auto": 0.72,
+                "same_view_thr_candidate": 0.52,
+                "cross_view_thr_auto": 0.81,
+                "cross_view_thr_candidate": 0.61,
+            },
+            {},
+            [],
+            [],
+            [],
+        )
+
+        self.assertEqual(config["max_gap_s"], 45)
+        self.assertEqual(config["mutual"]["enabled"], False)
+        self.assertEqual(config["type"], "strict")
+        self.assertEqual(config["hybrid"]["same_view"]["thr_auto"], 0.72)
+        self.assertEqual(config["hybrid"]["same_view"]["thr_candidate"], 0.52)
+        self.assertEqual(config["hybrid"]["cross_view"]["thr_auto"], 0.81)
+        self.assertEqual(config["hybrid"]["cross_view"]["thr_candidate"], 0.61)
+        self.assertEqual(HYBRID_033["same_view"]["thr_auto"], 0.50)
+        self.assertEqual(MUTUAL_033["enabled"], True)
+
+        unchanged = build_matching_config(
+            {
+                "max_gap_s": None,
+                "mutual_enabled": None,
+                "type_mode": None,
+                "same_view_thr_auto": None,
+            },
+            {},
+            [],
+            [],
+            [],
+        )
+        self.assertIsNotNone(unchanged["max_gap_s"])
+        self.assertTrue(unchanged["mutual"]["enabled"])
+        self.assertNotIn("type", unchanged)
+        self.assertEqual(unchanged["hybrid"]["same_view"]["thr_auto"], 0.50)
+
+    def test_match_run_rejects_candidate_threshold_not_below_auto(self):
+        with self.assertRaises(ValueError):
+            schemas.MatchRunRequest(
+                same_view_thr_auto=0.5,
+                same_view_thr_candidate=0.5,
+            )
+        with self.assertRaises(ValueError):
+            schemas.MatchRunRequest(
+                cross_view_thr_auto=0.4,
+                cross_view_thr_candidate=0.6,
+            )
 
     def test_matcher_runs_with_configured_fastreid_vector_only(self):
         model = "fastreid_sbs_r50ibn_veri"
@@ -118,6 +175,333 @@ class BackendRegressionTests(unittest.TestCase):
         result = Matcher(config).run(tracklets)
 
         self.assertIn("cap_chon_nhau", result["summary"])
+
+    def test_event_search_filters_method_sorts_desc_and_skips_audit_for_pages(self):
+        vehicles = [
+            models.Vehicle(vehicle_id="search-old"),
+            models.Vehicle(vehicle_id="search-new"),
+            models.Vehicle(vehicle_id="search-other"),
+        ]
+        self.db.add_all(vehicles)
+        self.db.flush()
+        self.db.add_all(
+            [
+                models.Event(
+                    batch_id=self.batch.batch_id,
+                    cam_id=self.camera.cam_id,
+                    vehicle_id="search-old",
+                    timestamp=datetime(2026, 1, 1, 10, 0),
+                    match_method="fastreid",
+                ),
+                models.Event(
+                    batch_id=self.batch.batch_id,
+                    cam_id=self.camera.cam_id,
+                    vehicle_id="search-new",
+                    timestamp=datetime(2026, 1, 1, 11, 0),
+                    match_method="fastreid",
+                ),
+                models.Event(
+                    batch_id=self.batch.batch_id,
+                    cam_id=self.camera.cam_id,
+                    vehicle_id="search-other",
+                    timestamp=datetime(2026, 1, 1, 12, 0),
+                    match_method="plate",
+                ),
+            ]
+        )
+        self.db.commit()
+
+        args = {
+            "request": self.request,
+            "plate_text": None,
+            "cam_id": None,
+            "global_id": None,
+            "batch_id": None,
+            "vehicle_type": None,
+            "color": None,
+            "match_method": " fastreid ",
+            "sort": "desc",
+            "start_time": None,
+            "end_time": None,
+            "limit": 50,
+            "current_user": self.user,
+            "db": self.db,
+        }
+        first_page = main.search_events(offset=0, **args)
+        self.assertEqual(first_page["total"], 2)
+        self.assertEqual(
+            [row["vehicle_id"] for row in first_page["data"]],
+            ["search-new", "search-old"],
+        )
+
+        with patch.object(main, "log_audit") as audit:
+            later_page = main.search_events(offset=1, **args)
+        self.assertEqual(later_page["total"], 2)
+        audit.assert_not_called()
+
+    def test_list_match_decisions_returns_latest_first(self):
+        self.db.add_all(
+            [
+                models.MatchDecision(
+                    batch_id=self.batch.batch_id,
+                    tracklet_a="a",
+                    tracklet_b="b",
+                    decision="same",
+                    decided_by="tester",
+                    updated_at=datetime(2026, 1, 1, 10, 0),
+                ),
+                models.MatchDecision(
+                    batch_id=self.batch.batch_id,
+                    tracklet_a="c",
+                    tracklet_b="d",
+                    decision="different",
+                    decided_by="reviewer",
+                    updated_at=datetime(2026, 1, 1, 11, 0),
+                ),
+            ]
+        )
+        self.db.commit()
+
+        result = main.list_match_decisions(
+            self.batch.batch_id,
+            current_user=self.user,
+            db=self.db,
+        )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["data"][0]["tracklet_a"], "c")
+        self.assertEqual(result["data"][0]["decided_by"], "reviewer")
+        self.assertIn("updated_at", result["data"][0])
+
+    def test_delete_user_preserves_audit_username_and_records_deletion(self):
+        target = models.User(
+            username="discarded-user",
+            password_hash="unused",
+            role="user",
+            is_active=True,
+        )
+        self.db.add(target)
+        self.db.flush()
+        historical_log = models.AuditLog(
+            user_id=target.id,
+            username=target.username,
+            action="LOGIN_SUCCESS",
+        )
+        self.db.add(historical_log)
+        self.db.commit()
+        target_id = target.id
+
+        result = main.delete_user(
+            target_id,
+            request=self.request,
+            current_user=self.user,
+            db=self.db,
+        )
+
+        self.assertEqual(result, {"status": "success", "deleted_user_id": target_id})
+        self.assertIsNone(self.db.query(models.User).filter_by(id=target_id).first())
+        self.db.refresh(historical_log)
+        self.assertIsNone(historical_log.user_id)
+        self.assertEqual(historical_log.username, "discarded-user")
+        deletion_log = self.db.query(models.AuditLog).filter_by(action="DELETE_USER").one()
+        self.assertEqual(
+            deletion_log.detail,
+            {"deleted_username": "discarded-user", "role": "user"},
+        )
+
+    def test_delete_user_rejects_self_and_last_active_admin(self):
+        with self.assertRaises(HTTPException) as self_delete:
+            main.delete_user(
+                self.user.id,
+                request=self.request,
+                current_user=self.user,
+                db=self.db,
+            )
+        self.assertEqual(self_delete.exception.status_code, 400)
+
+        target = models.User(
+            username="last-admin",
+            password_hash="unused",
+            role="admin",
+            is_active=True,
+        )
+        self.db.add(target)
+        self.db.commit()
+        with self.assertRaises(HTTPException) as last_admin:
+            main.delete_user(
+                target.id,
+                request=self.request,
+                current_user=self.user,
+                db=self.db,
+            )
+        self.assertEqual(last_admin.exception.status_code, 400)
+        self.assertEqual(
+            last_admin.exception.detail,
+            "Không thể xóa quản trị viên hoạt động cuối cùng",
+        )
+
+    def test_delete_empty_camera_removes_config_and_feature_vectors(self):
+        camera = models.Camera(cam_id="empty-camera", cam_name="Empty")
+        vehicle = models.Vehicle(vehicle_id="empty-camera-vehicle")
+        self.db.add_all([camera, vehicle])
+        self.db.flush()
+        self.db.add_all(
+            [
+                models.CameraConfigVersion(
+                    camera_id=camera.cam_id,
+                    version=1,
+                    frame_width=1920,
+                    frame_height=1080,
+                ),
+                models.FeatureVector(
+                    cam_id=camera.cam_id,
+                    vehicle_id=vehicle.vehicle_id,
+                    embedding_data=[1.0, 0.0],
+                ),
+            ]
+        )
+        self.db.commit()
+
+        result = main.delete_camera(
+            camera.cam_id,
+            request=self.request,
+            current_user=self.user,
+            db=self.db,
+        )
+
+        self.assertEqual(
+            result,
+            {"status": "success", "deleted_cam_id": "empty-camera"},
+        )
+        self.assertIsNone(
+            self.db.query(models.Camera).filter_by(cam_id="empty-camera").first()
+        )
+        self.assertEqual(
+            self.db.query(models.CameraConfigVersion)
+            .filter_by(camera_id="empty-camera")
+            .count(),
+            0,
+        )
+        self.assertEqual(
+            self.db.query(models.FeatureVector).filter_by(cam_id="empty-camera").count(),
+            0,
+        )
+        self.assertEqual(
+            self.db.query(models.AuditLog)
+            .filter_by(action="DELETE_CAMERA", target_id="empty-camera")
+            .count(),
+            1,
+        )
+
+    def test_delete_camera_rejects_camera_referenced_by_job_or_event(self):
+        self.db.add(
+            models.Job(
+                job_id="camera-delete-job",
+                batch_id=self.batch.batch_id,
+                video_id="camera-delete-video",
+                camera_id=self.camera.cam_id,
+                start_time="2026-01-01T10:00:00+07:00",
+            )
+        )
+        self.db.commit()
+        with self.assertRaises(HTTPException) as job_conflict:
+            main.delete_camera(
+                self.camera.cam_id,
+                request=self.request,
+                current_user=self.user,
+                db=self.db,
+            )
+        self.assertEqual(job_conflict.exception.status_code, 409)
+
+        config_camera = models.Camera(cam_id="config-camera", cam_name="Config")
+        self.db.add(config_camera)
+        self.db.flush()
+        config_version = models.CameraConfigVersion(
+            camera_id=config_camera.cam_id,
+            version=1,
+            frame_width=1920,
+            frame_height=1080,
+        )
+        self.db.add(config_version)
+        self.db.flush()
+        self.db.add(
+            models.Job(
+                job_id="camera-config-reference-job",
+                batch_id=self.batch.batch_id,
+                video_id="camera-config-reference-video",
+                camera_id=self.camera.cam_id,
+                camera_config_version_id=config_version.id,
+                start_time="2026-01-01T10:00:00+07:00",
+            )
+        )
+        self.db.commit()
+        with self.assertRaises(HTTPException) as config_job_conflict:
+            main.delete_camera(
+                config_camera.cam_id,
+                request=self.request,
+                current_user=self.user,
+                db=self.db,
+            )
+        self.assertEqual(config_job_conflict.exception.status_code, 409)
+
+        event_camera = models.Camera(cam_id="event-camera", cam_name="Event")
+        event_vehicle = models.Vehicle(vehicle_id="event-camera-vehicle")
+        self.db.add_all([event_camera, event_vehicle])
+        self.db.flush()
+        self.db.add(
+            models.Event(
+                cam_id=event_camera.cam_id,
+                vehicle_id=event_vehicle.vehicle_id,
+            )
+        )
+        self.db.commit()
+        with self.assertRaises(HTTPException) as event_conflict:
+            main.delete_camera(
+                event_camera.cam_id,
+                request=self.request,
+                current_user=self.user,
+                db=self.db,
+            )
+        self.assertEqual(event_conflict.exception.status_code, 409)
+        self.assertIn("xóa các Batch liên quan", event_conflict.exception.detail)
+
+    def test_upload_client_disconnect_cleans_partial_file_and_skips_job(self):
+        class DisconnectingStream(io.BytesIO):
+            def __init__(self):
+                super().__init__(b"partial-video")
+                self.read_count = 0
+
+            def read(self, size=-1):
+                self.read_count += 1
+                if self.read_count == 1:
+                    return super().read(size)
+                raise ClientDisconnect()
+
+        stream = DisconnectingStream()
+        upload = UploadFile(file=stream, filename="clip.mp4")
+        with tempfile.TemporaryDirectory() as upload_dir:
+            with patch.object(main, "UPLOADS_DIR", Path(upload_dir)):
+                with self.assertRaises(HTTPException) as raised:
+                    main.upload_video_job(
+                        request=self.request,
+                        video_file=upload,
+                        camera_id=self.camera.cam_id,
+                        start_time="2026-01-01T10:00:00+07:00",
+                        start_time_source="estimated",
+                        batch_id=self.batch.batch_id,
+                        video_id=None,
+                        current_user=self.user,
+                        db=self.db,
+                    )
+
+            self.assertEqual(raised.exception.status_code, 499)
+            self.assertEqual(list(Path(upload_dir).iterdir()), [])
+        self.assertTrue(stream.closed)
+        self.assertEqual(
+            self.db.query(models.Job).filter_by(batch_id=self.batch.batch_id).count(),
+            0,
+        )
 
     def setUp(self):
         models.Base.metadata.drop_all(bind=engine)

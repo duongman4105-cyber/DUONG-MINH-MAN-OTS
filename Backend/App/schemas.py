@@ -76,6 +76,24 @@ class MatchRunRequest(BaseModel):
     mode: Literal["single", "hybrid"] = "hybrid"
     reid_model: Optional[str] = Field(default=None, min_length=1, max_length=120)
     plate_enabled: bool = False
+    max_gap_s: Optional[int] = Field(default=None, ge=1, le=600)
+    mutual_enabled: Optional[bool] = None
+    type_mode: Optional[Literal["off", "coarse", "strict"]] = None
+    same_view_thr_auto: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    same_view_thr_candidate: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    cross_view_thr_auto: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    cross_view_thr_candidate: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def validate_view_thresholds(self):
+        for view_name in ("same_view", "cross_view"):
+            auto = getattr(self, f"{view_name}_thr_auto")
+            candidate = getattr(self, f"{view_name}_thr_candidate")
+            if auto is not None and candidate is not None and candidate >= auto:
+                raise ValueError(
+                    f"{view_name}_thr_candidate phải nhỏ hơn {view_name}_thr_auto."
+                )
+        return self
 
 
 class JobNextRequest(BaseModel):
