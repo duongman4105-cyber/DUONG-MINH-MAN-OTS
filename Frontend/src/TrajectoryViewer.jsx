@@ -3,13 +3,15 @@ import {
   AlertCircle,
   Camera,
   Car,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
-  Image,
+  Download,
+  Image as ImageIcon,
   LoaderCircle,
   MapPin,
   Pause,
   Play,
-  RefreshCw,
   RotateCcw,
   Search,
   Video,
@@ -223,8 +225,14 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
   );
   const mapData = useMemo(() => cameraCoordinates(cameraIds, cameras), [cameraIds, cameras]);
   const mapHeight = Math.max(260, Math.ceil(cameraIds.length / 4) * 145 + 110);
-  const selectedCropEvent = events.find((event) => event.event_id === cropEventId);
+  const cropEvents = useMemo(
+    () => events.filter((event) => Boolean(event.image_path)),
+    [events],
+  );
+  const selectedCropEvent = events.find((event) => event.event_id === cropEventId) || null;
+  const selectedCropIndex = cropEvents.findIndex((event) => event.event_id === cropEventId);
   const selectedCropUrl = cropUrls[cropEventId];
+  const selectedCropError = cropErrors[cropEventId];
   const playbackDisabled = cameraPlaybackEvents.length <= 1;
   const batchJobsByCamera = useMemo(() => {
     const map = new Map();
@@ -387,6 +395,27 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
     return () => window.clearTimeout(timer);
   }, [playing, playbackIndex, cameraPlaybackEvents]);
 
+  useEffect(() => {
+    if (!cropEventId) return undefined;
+    function handleCropKeyDown(event) {
+      if (event.key === "Escape") {
+        setCropEventId(null);
+      } else if (event.key === "ArrowLeft" && selectedCropIndex > 0) {
+        event.preventDefault();
+        const previousEvent = cropEvents[selectedCropIndex - 1];
+        setCropEventId(previousEvent.event_id);
+        setSelectedEventId(previousEvent.event_id);
+      } else if (event.key === "ArrowRight" && selectedCropIndex >= 0 && selectedCropIndex < cropEvents.length - 1) {
+        event.preventDefault();
+        const nextEvent = cropEvents[selectedCropIndex + 1];
+        setCropEventId(nextEvent.event_id);
+        setSelectedEventId(nextEvent.event_id);
+      }
+    }
+    window.addEventListener("keydown", handleCropKeyDown);
+    return () => window.removeEventListener("keydown", handleCropKeyDown);
+  }, [cropEventId, cropEvents, selectedCropIndex]);
+
   const search = useCallback(async (event, filterOverride) => {
     event?.preventDefault();
     const activeFilters = filterOverride || filters;
@@ -479,6 +508,20 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
     setSelectedEventId(event.event_id);
     const cameraIndex = cameraPlaybackEvents.findIndex((item) => item.cam_id === event.cam_id);
     setPlaybackIndex(cameraIndex < 0 ? 0 : cameraIndex);
+  }
+
+  function openCropViewer(targetEvent) {
+    if (!targetEvent) return;
+    chooseEvent(targetEvent);
+    setCropEventId(targetEvent.event_id);
+  }
+
+  function downloadCrop(targetEvent, url) {
+    if (!targetEvent || !url) return;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `crop-${targetEvent.cam_id || "camera"}-${targetEvent.event_id}.jpg`;
+    link.click();
   }
 
   function playTrajectory() {
@@ -797,35 +840,75 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
         <section className="panel trajectory-events-panel">
           <div className="panel-heading">
             <div><span className="panel-kicker">UTC+7 · CHI TIẾT THEO CAMERA</span><h2>Danh sách sự kiện truy vết <span className="count-chip">{events.length}</span></h2></div>
-            <RefreshCw size={17} />
+            <div className="trajectory-events-heading-actions">
+              <button
+                className="button button-secondary button-small"
+                disabled={!cropEvents.length}
+                onClick={() => openCropViewer(cropEvents.find((item) => item.event_id === selectedEventId) || cropEvents[0])}
+                type="button"
+              >
+                <ImageIcon size={14} /> Xem ảnh crops ({cropEvents.length})
+              </button>
+            </div>
           </div>
           {events.length ? <div className="table-scroll">
             <table className="trajectory-events-table">
               <thead><tr><th>Thời gian (UTC+7)</th><th>Camera</th><th>Biển số OCR</th><th>Loại xe</th><th>Màu xe</th><th>Match score</th><th>Ảnh / Video</th></tr></thead>
-              <tbody>{events.map((event, index) => (
-                <tr className={event.event_id === selectedEventId ? "trajectory-event-selected" : ""} key={event.event_id} onClick={() => chooseEvent(event)}>
-                  <td><span className="trajectory-sequence">{index + 1}</span>{formatTime(event.timestamp)}</td>
-                  <td><strong>{event.cam_name || event.cam_id || "Camera không rõ"}</strong><small>{event.cam_id || "—"}</small></td>
-                  <td>{event.plate_text || "Chưa nhận diện"}</td>
-                  <td>{event.vehicle_type || "—"}</td>
-                  <td><span className="trajectory-color-value"><i style={{ backgroundColor: colorHex(event.color) }} />{colorName(event.color)}</span></td>
-                  <td>{displayScore(event.match_score)}</td>
-                  <td><div className="trajectory-event-actions">
-                    <button aria-label={`Phóng to ảnh crop ${event.cam_id || ""}`} className="trajectory-inline-crop" disabled={!cropUrls[event.event_id]} onClick={(clickEvent) => {
-                      clickEvent.stopPropagation();
-                      setCropEventId(event.event_id);
-                    }} type="button">
-                      {cropUrls[event.event_id] ? <img alt={`Crop ${event.cam_id || ""}`} src={cropUrls[event.event_id]} /> : <span>{cropErrors[event.event_id] ? "Ảnh lỗi" : "Đang tải"}</span>}
-                    </button>
-                    <button className="button button-secondary button-small" onClick={(clickEvent) => {
-                      clickEvent.stopPropagation();
-                      openEventVideo(event);
-                    }} type="button"><Video size={13} /> Xem video</button>
-                  </div>
-                    {cropErrors[event.event_id] && <small className="crop-inline-error">{cropErrors[event.event_id]}</small>}
-                  </td>
-                </tr>
-              ))}</tbody>
+              <tbody>{events.map((event, index) => {
+                const hasImagePath = Boolean(event.image_path);
+                const cropUrl = cropUrls[event.event_id];
+                const cropError = cropErrors[event.event_id];
+                return (
+                  <tr className={event.event_id === selectedEventId ? "trajectory-event-selected" : ""} key={event.event_id} onClick={() => chooseEvent(event)}>
+                    <td><span className="trajectory-sequence">{index + 1}</span>{formatTime(event.timestamp)}</td>
+                    <td><strong>{event.cam_name || event.cam_id || "Camera không rõ"}</strong><small>{event.cam_id || "—"}</small></td>
+                    <td>{event.plate_text || "Chưa nhận diện"}</td>
+                    <td>{event.vehicle_type || "—"}</td>
+                    <td><span className="trajectory-color-value"><i style={{ backgroundColor: colorHex(event.color) }} />{colorName(event.color)}</span></td>
+                    <td>{displayScore(event.match_score)}</td>
+                    <td><div className="trajectory-event-actions">
+                      <button
+                        aria-label={`Phóng to ảnh crop ${event.cam_id || ""}`}
+                        className="trajectory-inline-crop"
+                        disabled={!cropUrl}
+                        onClick={(clickEvent) => {
+                          clickEvent.stopPropagation();
+                          openCropViewer(event);
+                        }}
+                        title={cropUrl ? "Bấm để phóng to ảnh crop" : (cropError || (hasImagePath ? "Đang tải ảnh crop…" : "Không có ảnh crop"))}
+                        type="button"
+                      >
+                        {cropUrl ? (
+                          <>
+                            <img alt={`Crop ${event.cam_id || ""}`} src={cropUrl} />
+                            <span className="trajectory-inline-crop-zoom"><ZoomIn size={12} /></span>
+                          </>
+                        ) : (
+                          <span>{!hasImagePath ? "Không có" : cropError ? "Ảnh lỗi" : "Đang tải"}</span>
+                        )}
+                      </button>
+                      <button
+                        className="button button-secondary button-small"
+                        disabled={!hasImagePath || (!cropUrl && Boolean(cropError))}
+                        onClick={(clickEvent) => {
+                          clickEvent.stopPropagation();
+                          openCropViewer(event);
+                        }}
+                        title={cropError || (!hasImagePath ? "Sự kiện này không có ảnh crop" : "Xem ảnh crop phóng to")}
+                        type="button"
+                      >
+                        <ImageIcon size={13} /> Xem ảnh
+                      </button>
+                      <button className="button button-secondary button-small" onClick={(clickEvent) => {
+                        clickEvent.stopPropagation();
+                        openEventVideo(event);
+                      }} type="button"><Video size={13} /> Xem video</button>
+                    </div>
+                      {cropError && <small className="crop-inline-error">{cropError}</small>}
+                    </td>
+                  </tr>
+                );
+              })}</tbody>
             </table>
           </div> : <EmptyTrajectory title="Chưa có sự kiện trong lộ trình" description="Thay đổi bộ lọc hoặc chọn phương tiện khác." />}
         </section>
@@ -835,9 +918,97 @@ export default function TrajectoryViewer({ batches, cameras, initialPlateText = 
         if (event.target === event.currentTarget) setCropEventId(null);
       }}>
         <section aria-label="Ảnh crop sự kiện" aria-modal="true" className="trajectory-crop-modal" role="dialog">
-          <div className="trajectory-crop-heading"><strong>Crop · {selectedCropEvent?.cam_name || selectedCropEvent?.cam_id}</strong><button aria-label="Đóng ảnh crop" className="icon-button" onClick={() => setCropEventId(null)} type="button"><X size={18} /></button></div>
-          {selectedCropUrl ? <img alt={`Crop sự kiện ${cropEventId}`} src={selectedCropUrl} /> : <div className="admin-loading"><LoaderCircle className="spin" size={18} /> Đang tải crop…</div>}
-          <div className="trajectory-crop-meta">{formatTime(selectedCropEvent?.timestamp)} · {selectedCropEvent?.plate_text || "Chưa nhận diện"}</div>
+          <div className="trajectory-crop-heading">
+            <div className="trajectory-crop-title">
+              <strong>Ảnh crop · {selectedCropEvent?.cam_name || selectedCropEvent?.cam_id || "Camera"}</strong>
+              {selectedCropIndex >= 0 && <span className="count-chip">{selectedCropIndex + 1}/{cropEvents.length}</span>}
+            </div>
+            <button aria-label="Đóng ảnh crop" className="icon-button" onClick={() => setCropEventId(null)} type="button"><X size={18} /></button>
+          </div>
+          <div className="trajectory-crop-stage">
+            {cropEvents.length > 1 && (
+              <button
+                aria-label="Ảnh crop trước"
+                className="icon-button trajectory-crop-nav"
+                disabled={selectedCropIndex <= 0}
+                onClick={() => openCropViewer(cropEvents[selectedCropIndex - 1])}
+                type="button"
+              >
+                <ChevronLeft size={18} />
+              </button>
+            )}
+            <div className="trajectory-crop-frame">
+              {selectedCropUrl ? (
+                <img alt={`Crop sự kiện ${cropEventId}`} src={selectedCropUrl} />
+              ) : selectedCropError ? (
+                <div className="trajectory-crop-error"><AlertCircle size={18} /><span>{selectedCropError}</span></div>
+              ) : (
+                <div className="admin-loading"><LoaderCircle className="spin" size={18} /> Đang tải ảnh crop…</div>
+              )}
+            </div>
+            {cropEvents.length > 1 && (
+              <button
+                aria-label="Ảnh crop tiếp theo"
+                className="icon-button trajectory-crop-nav"
+                disabled={selectedCropIndex < 0 || selectedCropIndex >= cropEvents.length - 1}
+                onClick={() => openCropViewer(cropEvents[selectedCropIndex + 1])}
+                type="button"
+              >
+                <ChevronRight size={18} />
+              </button>
+            )}
+          </div>
+          <div className="trajectory-crop-footer">
+            <div className="trajectory-crop-meta">
+              <span>{formatTime(selectedCropEvent?.timestamp)}</span>
+              <span>Biển số: <strong>{selectedCropEvent?.plate_text || "Chưa nhận diện"}</strong></span>
+              <span>Loại xe: <strong>{selectedCropEvent?.vehicle_type || "—"}</strong></span>
+              <span className="trajectory-color-value"><i style={{ backgroundColor: colorHex(selectedCropEvent?.color) }} />{colorName(selectedCropEvent?.color)}</span>
+              <span>Score: <strong>{displayScore(selectedCropEvent?.match_score)}</strong></span>
+            </div>
+            <div className="trajectory-crop-actions">
+              <button
+                className="button button-secondary button-small"
+                disabled={!selectedCropUrl}
+                onClick={() => downloadCrop(selectedCropEvent, selectedCropUrl)}
+                type="button"
+              >
+                <Download size={13} /> Tải ảnh
+              </button>
+              <button
+                className="button button-primary button-small"
+                disabled={!selectedCropEvent}
+                onClick={() => {
+                  const target = selectedCropEvent;
+                  setCropEventId(null);
+                  openEventVideo(target);
+                }}
+                type="button"
+              >
+                <Video size={13} /> Xem video
+              </button>
+            </div>
+          </div>
+          {cropEvents.length > 1 && (
+            <div className="trajectory-crop-strip" role="list">
+              {cropEvents.map((item, idx) => (
+                <button
+                  aria-current={item.event_id === cropEventId ? "true" : undefined}
+                  className={item.event_id === cropEventId ? "trajectory-crop-thumb active" : "trajectory-crop-thumb"}
+                  key={item.event_id}
+                  onClick={() => openCropViewer(item)}
+                  type="button"
+                >
+                  {cropUrls[item.event_id] ? (
+                    <img alt={`Crop ${item.cam_id || ""}`} src={cropUrls[item.event_id]} />
+                  ) : (
+                    <span>{cropErrors[item.event_id] ? "Lỗi" : "…"}</span>
+                  )}
+                  <small>#{idx + 1} · {item.cam_id || "Cam"}</small>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>}
     </div>
