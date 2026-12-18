@@ -9,6 +9,8 @@ import {
   Car,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   CloudUpload,
   Database,
@@ -163,7 +165,10 @@ function EventImage({ path, token, className = "event-thumb", alt = "Ảnh phư�
   const [src, setSrc] = useState("");
 
   useEffect(() => {
-    if (!path) return undefined;
+    if (!path) {
+      setSrc("");
+      return undefined;
+    }
     let objectUrl;
     let active = true;
 
@@ -175,6 +180,7 @@ function EventImage({ path, token, className = "event-thumb", alt = "Ảnh phư�
       .then((blob) => {
         objectUrl = URL.createObjectURL(blob);
         if (active) setSrc(objectUrl);
+        else URL.revokeObjectURL(objectUrl);
       })
       .catch(() => {
         if (active) setSrc("");
@@ -1199,6 +1205,7 @@ function VehicleGallery({ onClose, onTraceVehicle, token }) {
   const [selectedEvent, setSelectedEvent] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const pendingSelectionRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -1215,11 +1222,22 @@ function VehicleGallery({ onClose, onTraceVehicle, token }) {
     request(`/api/v1/events/search?${params.toString()}`)
       .then((result) => {
         if (!active) return;
-        setEvents(result.data || []);
+        const nextEvents = result.data || [];
+        setEvents(nextEvents);
         setTotal(Number(result.total || 0));
+        if (pendingSelectionRef.current === "first") {
+          setSelectedEvent(nextEvents[0] || null);
+          pendingSelectionRef.current = null;
+        } else if (pendingSelectionRef.current === "last") {
+          setSelectedEvent(nextEvents[nextEvents.length - 1] || null);
+          pendingSelectionRef.current = null;
+        }
       })
       .catch((loadError) => {
-        if (active) setError(loadError.message);
+        if (active) {
+          setError(loadError.message);
+          pendingSelectionRef.current = null;
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -1227,8 +1245,56 @@ function VehicleGallery({ onClose, onTraceVehicle, token }) {
     return () => { active = false; };
   }, [appliedFilters, page]);
 
+  const selectedIndex = selectedEvent
+    ? events.findIndex((item) => item.event_id === selectedEvent.event_id)
+    : -1;
+  const totalDisplay = Math.max(total, page * 36 + events.length);
+  const currentPosition = selectedIndex >= 0 ? page * 36 + selectedIndex + 1 : null;
+  const canGoPrev = !loading && (selectedIndex > 0 || (selectedIndex === 0 && page > 0));
+  const canGoNext = !loading && (
+    (selectedIndex >= 0 && selectedIndex < events.length - 1)
+    || (selectedIndex === events.length - 1 && (page + 1) * 36 < total)
+  );
+
+  const showPrevEvent = useCallback(() => {
+    if (loading) return;
+    if (selectedIndex > 0) {
+      setSelectedEvent(events[selectedIndex - 1]);
+    } else if (selectedIndex === 0 && page > 0) {
+      pendingSelectionRef.current = "last";
+      setPage((value) => value - 1);
+    }
+  }, [events, loading, page, selectedIndex]);
+
+  const showNextEvent = useCallback(() => {
+    if (loading) return;
+    if (selectedIndex >= 0 && selectedIndex < events.length - 1) {
+      setSelectedEvent(events[selectedIndex + 1]);
+    } else if (selectedIndex === events.length - 1 && (page + 1) * 36 < total) {
+      pendingSelectionRef.current = "first";
+      setPage((value) => value + 1);
+    }
+  }, [events, loading, page, selectedIndex, total]);
+
+  useEffect(() => {
+    if (!selectedEvent) return undefined;
+    function handleKeyDown(event) {
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        showPrevEvent();
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        showNextEvent();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedEvent, showNextEvent, showPrevEvent]);
+
   function applyFilters(event) {
     event.preventDefault();
+    pendingSelectionRef.current = null;
+    setSelectedEvent(null);
     setPage(0);
     setAppliedFilters({ ...filters });
   }
@@ -1237,9 +1303,78 @@ function VehicleGallery({ onClose, onTraceVehicle, token }) {
     <div className="vehicle-gallery">
       {selectedEvent ? (
         <div className="gallery-lightbox">
-          <button className="button button-secondary button-small" onClick={() => setSelectedEvent(null)} type="button">← Quay lại thư viện</button>
+          <div className="gallery-lightbox-toolbar">
+            <button
+              className="button button-secondary button-small"
+              onClick={() => {
+                pendingSelectionRef.current = null;
+                setSelectedEvent(null);
+              }}
+              type="button"
+            >
+              ← Quay lại thư viện
+            </button>
+            <div className="gallery-lightbox-nav-bar">
+              {currentPosition && (
+                <span className="gallery-lightbox-counter">
+                  Ảnh {formatCount(currentPosition)} / {formatCount(totalDisplay)}
+                </span>
+              )}
+              <button
+                aria-label="Ảnh trước"
+                className="button button-secondary button-small"
+                disabled={!canGoPrev}
+                onClick={showPrevEvent}
+                type="button"
+              >
+                <ChevronLeft size={14} /> Trước
+              </button>
+              <button
+                aria-label="Ảnh sau"
+                className="button button-secondary button-small"
+                disabled={!canGoNext}
+                onClick={showNextEvent}
+                type="button"
+              >
+                Sau <ChevronRight size={14} />
+              </button>
+            </div>
+          </div>
           <div className="gallery-lightbox-content">
-            <EventImage className="gallery-lightbox-image" path={selectedEvent.image_path} token={token} />
+            <div className="gallery-lightbox-stage">
+              <button
+                aria-label="Chuyển sang ảnh trước"
+                className="gallery-lightbox-arrow gallery-lightbox-arrow-prev"
+                disabled={!canGoPrev}
+                onClick={showPrevEvent}
+                title="Ảnh trước (←)"
+                type="button"
+              >
+                <ChevronLeft size={20} />
+              </button>
+              {loading ? (
+                <div className="gallery-lightbox-loading">
+                  <LoaderCircle className="spin" size={20} /> Đang tải ảnh…
+                </div>
+              ) : (
+                <EventImage
+                  className="gallery-lightbox-image"
+                  key={selectedEvent.event_id}
+                  path={selectedEvent.image_path}
+                  token={token}
+                />
+              )}
+              <button
+                aria-label="Chuyển sang ảnh sau"
+                className="gallery-lightbox-arrow gallery-lightbox-arrow-next"
+                disabled={!canGoNext}
+                onClick={showNextEvent}
+                title="Ảnh sau (→)"
+                type="button"
+              >
+                <ChevronRight size={20} />
+              </button>
+            </div>
             <div className="gallery-lightbox-details">
               <strong>{selectedEvent.plate_text || "Chưa nhận diện biển số"}</strong>
               <span>Global ID: {selectedEvent.global_id || "—"}</span>
@@ -1254,6 +1389,7 @@ function VehicleGallery({ onClose, onTraceVehicle, token }) {
               >
                 Xem lộ trình xe này
               </button>
+              <small className="gallery-lightbox-hint">Dùng nút mũi tên hai bên hoặc phím ← / → để chuyển ảnh.</small>
             </div>
           </div>
         </div>
