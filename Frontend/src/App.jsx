@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Bell,
   Camera,
+  Car,
   Check,
   CheckCircle2,
   ClipboardList,
@@ -16,6 +17,7 @@ import {
   FileVideo2,
   Filter,
   Gauge,
+  Image as ImageIcon,
   LayoutDashboard,
   LoaderCircle,
   LogOut,
@@ -60,15 +62,16 @@ import {
 
 const navigation = [
   { id: "overview", label: "Tổng quan", icon: LayoutDashboard },
-  { id: "batches", label: "Quản lý video", icon: FileVideo2 },
   { id: "events", label: "Truy vết phương tiện", icon: Search },
   { id: "cameras", label: "Camera", icon: Camera },
 ];
 const adminNavigation = [
+  { id: "batches", label: "Quản lý video", icon: FileVideo2 },
   { id: "camera-config", label: "Cấu hình Camera & Topology", icon: SlidersHorizontal },
   { id: "users", label: "Quản lý người dùng", icon: UserPlus },
   { id: "audit", label: "Audit Logs", icon: ClipboardList },
 ];
+const ADMIN_ONLY_PAGES = adminNavigation.map((item) => item.id);
 
 const initialFilters = { plate_text: "", cam_id: "", vehicle_type: "", color: "" };
 const WORKER_COOLDOWN_KEY = "mtmct_kaggle_cooldown_until";
@@ -371,7 +374,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!token || !user) {
+    if (!token || !user || user.role !== "admin") {
       setWorkerStatus(null);
       setWorkerStatusError("");
       return undefined;
@@ -489,6 +492,7 @@ function App() {
     localStorage.removeItem(USER_KEY);
     setToken("");
     setUser(null);
+    setPage("overview");
     setBatches([]);
     setCameras([]);
     setEvents([]);
@@ -703,7 +707,7 @@ function App() {
   }
 
   function navigate(pageId) {
-    if (["camera-config", "users", "audit"].includes(pageId) && user.role !== "admin") {
+    if (ADMIN_ONLY_PAGES.includes(pageId) && user.role !== "admin") {
       setPage("overview");
       setNoticeError(true);
       setNotice("Bạn không có đủ quyền truy cập trang này.");
@@ -731,8 +735,9 @@ function App() {
     return <main className="boot-screen"><LoaderCircle className="spin" size={28} /> Đang kiểm tra phiên đăng nhập…</main>;
   }
   if (!user || !token) return <Login message={authNotice} onLogin={login} />;
-  const visibleNavigation = user.role === "admin"
-    ? [...navigation, ...adminNavigation]
+  const isAdmin = user.role === "admin";
+  const visibleNavigation = isAdmin
+    ? [navigation[0], adminNavigation[0], ...navigation.slice(1), ...adminNavigation.slice(1)]
     : navigation;
   const onlineWorker = workerStatus?.workers?.find((worker) => worker.online);
   const workerStateLabel = workerStatusError
@@ -761,7 +766,7 @@ function App() {
   const failedJobCount = Number(overviewStats?.failed_jobs || 0);
   const workerIsOffline = Boolean(workerStatus && !workerStatus.online);
   const cameraLimitReached = Number(overviewStats?.total_cameras ?? cameras.length) >= 9;
-  const notificationItems = [
+  const notificationItems = isAdmin ? [
     ...(pendingCandidateCount > 0 ? [{
       key: "candidates",
       title: `${formatCount(pendingCandidateCount)} cặp ứng viên đang chờ duyệt`,
@@ -784,7 +789,7 @@ function App() {
       title: `Đã đăng ký ${overviewStats?.total_cameras ?? cameras.length}/10 camera`,
       target: "cameras",
     }] : []),
-  ];
+  ] : [];
 
   return (
     <div className="app-shell">
@@ -813,19 +818,19 @@ function App() {
             <div className="system-card-caption">API · {API_BASE.replace(/^https?:\/\//, "")}</div>
             <button className="system-refresh" onClick={refresh}><RefreshCw size={13} /> Làm mới dữ liệu</button>
           </div>
-          <section className="worker-monitor-card" aria-label="Giám sát AI Worker">
-            <div className="worker-monitor-heading">
-              <div><strong>AI Worker</strong><span className={`worker-state ${workerStateClass}`}><i />{workerStateLabel}</span></div>
-              <Activity size={15} />
-            </div>
-            <div className="worker-monitor-detail">
-              {onlineWorker
-                ? `${onlineWorker.worker_id}${onlineWorker.current_job_id ? ` · Job ${onlineWorker.current_job_id}` : ""}${onlineWorker.progress == null ? "" : ` · ${onlineWorker.progress}%`}`
-                : workerStatusError || (workerStatus?.kaggle_error || "Giám sát mỗi 12 giây")}
-            </div>
-            {workerCooldownSeconds > 0 && <div className="worker-cooldown">Có thể kích hoạt lại sau {workerCooldownSeconds}s</div>}
-            {workerStatusError && <div className="worker-monitor-error">{workerStatusError}</div>}
-            {user.role === "admin" ? (
+          {isAdmin && (
+            <section className="worker-monitor-card" aria-label="Giám sát AI Worker">
+              <div className="worker-monitor-heading">
+                <div><strong>AI Worker</strong><span className={`worker-state ${workerStateClass}`}><i />{workerStateLabel}</span></div>
+                <Activity size={15} />
+              </div>
+              <div className="worker-monitor-detail">
+                {onlineWorker
+                  ? `${onlineWorker.worker_id}${onlineWorker.current_job_id ? ` · Job ${onlineWorker.current_job_id}` : ""}${onlineWorker.progress == null ? "" : ` · ${onlineWorker.progress}%`}`
+                  : workerStatusError || (workerStatus?.kaggle_error || "Giám sát mỗi 12 giây")}
+              </div>
+              {workerCooldownSeconds > 0 && <div className="worker-cooldown">Có thể kích hoạt lại sau {workerCooldownSeconds}s</div>}
+              {workerStatusError && <div className="worker-monitor-error">{workerStatusError}</div>}
               <button className="worker-trigger-button" disabled={workerTriggerDisabled} onClick={triggerWorkerKaggle} type="button">
                 {workerTriggering ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
                 {workerTriggering
@@ -840,8 +845,8 @@ function App() {
                         ? "Đang khởi động…"
                         : "Kích hoạt Kaggle"}
               </button>
-            ) : <div className="worker-admin-note">Chỉ admin được kích hoạt Kaggle</div>}
-          </section>
+            </section>
+          )}
         </div>
         <div className="sidebar-footer">
           <div className="avatar">{(user.full_name || user.username || "U").slice(0, 1).toUpperCase()}</div>
@@ -869,8 +874,8 @@ function App() {
                 <strong>Thông báo hệ thống</strong>
                 {notificationItems.length ? notificationItems.map((item) => (
                   <button key={item.key} onClick={() => {
-                    if (item.batchId) selectBatch(item.batchId);
-                    setPage(item.target);
+                    if (item.batchId && isAdmin) selectBatch(item.batchId);
+                    navigate(item.target);
                     setNotificationsOpen(false);
                   }} type="button">
                     <span>{item.title}</span><ArrowRight size={14} />
@@ -913,8 +918,13 @@ function App() {
               counts={counts}
               eventTotal={eventTotal}
               events={events.slice(0, 6)}
-              onOpenBatch={(batchId) => { selectBatch(batchId); setPage("batches"); }}
-              onOpenBatches={() => setPage("batches")}
+              isAdmin={isAdmin}
+              onOpenBatch={(batchId) => { selectBatch(batchId); navigate("batches"); }}
+              onOpenBatches={() => navigate("batches")}
+              onTraceBatch={(batchId) => {
+                setTrajectorySeed({ batchId: batchId || "", globalId: "" });
+                setPage("events");
+              }}
               onSearch={openEventSearch}
               onTraceVehicle={(event) => {
                 setTrajectorySeed({
@@ -929,7 +939,8 @@ function App() {
             />
           )}
           {page === "batches" && (
-            <BatchesPage
+            <AdminRoute user={user} onRedirect={redirectFromAdmin}>
+              <BatchesPage
               activeBatch={activeBatch}
               batches={batches}
               cameras={cameras}
@@ -956,6 +967,7 @@ function App() {
               user={user}
               reloadKey={pageRefreshKey}
             />
+            </AdminRoute>
           )}
           {page === "events" && (
             <TrajectoryViewer
@@ -1050,7 +1062,7 @@ function vietnamShiftTitle(now = new Date()) {
   return "Ca tối";
 }
 
-function Overview({ batches, cameras, counts, eventTotal, events, onOpenBatch, onOpenBatches, onSearch, onTraceVehicle, searchText, setSearchText, token }) {
+function Overview({ batches, cameras, counts, eventTotal, events, isAdmin, onOpenBatch, onOpenBatches, onSearch, onTraceBatch, onTraceVehicle, searchText, setSearchText, token }) {
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -1073,17 +1085,19 @@ function Overview({ batches, cameras, counts, eventTotal, events, onOpenBatch, o
       </section>
 
       <div className="overview-grid">
-        <section className="panel upload-panel">
-          <div className="panel-heading">
-            <div><span className="panel-kicker">QUY TRÌNH 2 BƯỚC</span><h2>Tạo Batch rồi tải video</h2></div>
-            <span className="soft-icon"><CloudUpload size={19} /></span>
-          </div>
-          <p className="panel-description">Tạo hoặc chọn một Batch còn chỗ, sau đó tải lần lượt video từ các camera chưa được nạp.</p>
-          <div className="batch-workflow-note"><span>1</span> Tạo hoặc chọn Batch <ArrowRight size={14} /><span>2</span> Tải video từng camera</div>
-          <button className="button button-primary button-wide" onClick={onOpenBatches} type="button"><FileVideo2 size={16} /> Mở quản lý Batch</button>
-        </section>
+        {isAdmin && (
+          <section className="panel upload-panel">
+            <div className="panel-heading">
+              <div><span className="panel-kicker">QUY TRÌNH 2 BƯỚC</span><h2>Tạo Batch rồi tải video</h2></div>
+              <span className="soft-icon"><CloudUpload size={19} /></span>
+            </div>
+            <p className="panel-description">Tạo hoặc chọn một Batch còn chỗ, sau đó tải lần lượt video từ các camera chưa được nạp.</p>
+            <div className="batch-workflow-note"><span>1</span> Tạo hoặc chọn Batch <ArrowRight size={14} /><span>2</span> Tải video từng camera</div>
+            <button className="button button-primary button-wide" onClick={onOpenBatches} type="button"><FileVideo2 size={16} /> Mở quản lý Batch</button>
+          </section>
+        )}
 
-        <section className="panel search-panel">
+        <section className="panel search-panel" style={!isAdmin ? { gridColumn: "1 / -1", minHeight: "auto" } : undefined}>
           <div className="panel-heading">
             <div><span className="panel-kicker">TÌM KIẾM NHANH</span><h2>Truy vết phương tiện</h2></div>
             <span className="soft-icon soft-icon-violet"><Search size={18} /></span>
@@ -1114,14 +1128,18 @@ function Overview({ batches, cameras, counts, eventTotal, events, onOpenBatch, o
         <section className="panel batch-panel">
           <div className="panel-heading">
             <div><span className="panel-kicker">TIẾN ĐỘ XỬ LÝ</span><h2>Đợt video gần đây</h2></div>
-            <button className="text-button" onClick={() => onOpenBatch(batches[0]?.batch_id || "")}>Quản lý <ArrowRight size={14} /></button>
+            {isAdmin ? (
+              <button className="text-button" onClick={() => onOpenBatch(batches[0]?.batch_id || "")}>Quản lý <ArrowRight size={14} /></button>
+            ) : (
+              <button className="text-button" onClick={() => onTraceBatch(batches[0]?.batch_id || "")}>Tra cứu <ArrowRight size={14} /></button>
+            )}
           </div>
           {batches.length ? (
             <div className="batch-mini-list">
               {batches.slice(0, 4).map((batch) => {
                 const progress = batch.uploaded_jobs ? Math.round((batch.done_jobs / batch.uploaded_jobs) * 100) : 0;
                 return (
-                  <button className="batch-mini" key={batch.batch_id} onClick={() => onOpenBatch(batch.batch_id)}>
+                  <button className="batch-mini" key={batch.batch_id} onClick={() => (isAdmin ? onOpenBatch(batch.batch_id) : onTraceBatch(batch.batch_id))}>
                     <span className="batch-mini-icon"><FileVideo2 size={16} /></span>
                     <span className="batch-mini-copy"><strong>{batch.name || batch.batch_id}</strong><small>{batch.uploaded_jobs} video · {formatDate(batch.created_at)}</small></span>
                     <span className="mini-progress">{progress}%</span>
@@ -1131,7 +1149,7 @@ function Overview({ batches, cameras, counts, eventTotal, events, onOpenBatch, o
               })}
             </div>
           ) : (
-            <EmptyState icon={FileVideo2} title="Chưa có đợt video" description="Tải video để bắt đầu xử lý." />
+            <EmptyState icon={FileVideo2} title="Chưa có đợt video" description={isAdmin ? "Tải video để bắt đầu xử lý." : "Chưa có đợt video nào được xử lý."} />
           )}
         </section>
       </div>
@@ -1261,7 +1279,7 @@ function VehicleGallery({ onClose, onTraceVehicle, token }) {
                     <small>{formatDate(event.timestamp)}</small>
                   </button>
                 ))}
-              </div> : <EmptyState icon={Image} title="Chưa có ảnh phương tiện" description="Thử thay đổi bộ lọc hoặc xử lý thêm video." />}
+              </div> : <EmptyState icon={ImageIcon} title="Chưa có ảnh phương tiện" description="Thử thay đổi bộ lọc hoặc xử lý thêm video." />}
               <div className="gallery-pagination">
                 <span>{formatCount(total)} sự kiện</span>
                 <button className="button button-secondary button-small" disabled={page === 0} onClick={() => setPage((value) => value - 1)} type="button">Trước</button>
@@ -2184,9 +2202,9 @@ function CamerasPage({ cameras, onCreate, onDelete, user }) {
     <>
       <PageHeading
         eyebrow="THIẾT BỊ & MẠNG LƯỚI"
-        title="Quản lý camera"
+        title={user.role === "admin" ? "Quản lý camera" : "Danh sách camera"}
         description="Danh sách camera ghi nhận phương tiện trong hệ thống."
-        actions={<button className="button button-primary" disabled={user.role !== "admin"} onClick={() => setShowForm(true)}><Plus size={16} /> Thêm camera</button>}
+        actions={user.role === "admin" ? <button className="button button-primary" onClick={() => setShowForm(true)}><Plus size={16} /> Thêm camera</button> : null}
       />
       {error && !showForm && <div className="global-error"><AlertCircle size={17} />{error}</div>}
       <section className="panel camera-panel">
@@ -2207,10 +2225,10 @@ function CamerasPage({ cameras, onCreate, onDelete, user }) {
               </div>
             </article>
           ))}
-        </div> : <EmptyState icon={Camera} title="Chưa có camera" description="Thêm camera để bắt đầu quản lý dữ liệu ghi nhận." />}
+        </div> : <EmptyState icon={Camera} title="Chưa có camera" description={user.role === "admin" ? "Thêm camera để bắt đầu quản lý dữ liệu ghi nhận." : "Chưa có camera nào được đăng ký trong hệ thống."} />}
       </section>
 
-      {showForm && (
+      {showForm && user.role === "admin" && (
         <Modal title="Thêm camera mới" onClose={() => setShowForm(false)}>
           <form className="modal-form" onSubmit={submit}>
             <p className="muted">Đăng ký camera để gắn dữ liệu video và sự kiện với vị trí thực tế.</p>

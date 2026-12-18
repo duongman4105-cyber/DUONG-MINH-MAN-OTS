@@ -39,16 +39,19 @@ def migrate_v220_columns() -> None:
     }
 
     inspector = inspect(engine)
-    tables = set(inspector.get_table_names())
+    tables = {name.casefold(): name for name in inspector.get_table_names()}
     preparer = engine.dialect.identifier_preparer
     with engine.begin() as connection:
         for table_name, columns in additions.items():
-            if table_name not in tables:
+            actual_table_name = tables.get(table_name.casefold())
+            if actual_table_name is None:
                 continue
-            existing = {column["name"] for column in inspector.get_columns(table_name)}
+            existing = {
+                column["name"] for column in inspector.get_columns(actual_table_name)
+            }
             for column_name, column_type in columns.items():
                 if column_name not in existing:
-                    quoted_table = preparer.quote(table_name)
+                    quoted_table = preparer.quote(actual_table_name)
                     quoted_column = preparer.quote(column_name)
                     connection.execute(
                         text(

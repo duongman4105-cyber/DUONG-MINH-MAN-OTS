@@ -1153,7 +1153,7 @@ def list_batches(
 def create_batch(
     req: schemas.BatchCreate,
     request: Request,
-    current_user: models.User = Depends(get_current_user),
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     batch_id = _clean_optional_str(req.batch_id) or f"batch_{uuid.uuid4().hex[:8]}"
@@ -1219,7 +1219,7 @@ def seal_batch(
     batch_id: str,
     background_tasks: BackgroundTasks,
     request: Request,
-    current_user: models.User = Depends(get_current_user),
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
@@ -1595,7 +1595,7 @@ def upload_video_job(
     start_time_source: str = Form("estimated"),
     batch_id: Optional[str] = Form(None),
     video_id: Optional[str] = Form(None),
-    current_user: models.User = Depends(get_current_user),
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     batch_id_clean = _clean_optional_str(batch_id)
@@ -2585,7 +2585,7 @@ def put_match_decision(
     batch_id: str,
     req: schemas.MatchDecisionRequest,
     request: Request,
-    current_user: models.User = Depends(get_current_user),
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     decision = _store_match_decision(
@@ -2615,7 +2615,7 @@ def delete_match_decision(
     request: Request,
     tracklet_a: str = Query(..., min_length=1, max_length=120),
     tracklet_b: str = Query(..., min_length=1, max_length=120),
-    current_user: models.User = Depends(get_current_user),
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     left, right = sorted((tracklet_a, tracklet_b))
@@ -2649,7 +2649,7 @@ def decide_candidate(
     req: schemas.CandidateDecisionRequest,
     background_tasks: BackgroundTasks,
     request: Request,
-    current_user: models.User = Depends(get_current_user),
+    current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     cand = db.query(models.MatchCandidate).filter(models.MatchCandidate.id == candidate_id).first()
