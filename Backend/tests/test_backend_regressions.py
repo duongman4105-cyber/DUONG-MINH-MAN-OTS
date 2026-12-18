@@ -1,4 +1,6 @@
+import asyncio
 import io
+import json
 import jwt
 import os
 import sys
@@ -9,6 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException, Request
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 import numpy as np
@@ -28,8 +33,9 @@ os.environ.update(
 import main
 import models
 import schemas
-from auth import create_video_stream_token, get_current_user_for_video_stream
-from database import SessionLocal, engine
+import database
+from auth import create_access_token, create_video_stream_token, get_current_user_for_video_stream
+from database import SessionLocal, engine, get_db
 from services.matching import Matcher
 from services.tracking_logic import (
     HYBRID_033,
@@ -40,6 +46,27 @@ from services.tracking_logic import (
 
 
 class BackendRegressionTests(unittest.TestCase):
+    def test_migrate_v220_columns_matches_table_names_case_insensitively(self):
+        test_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        self.addCleanup(test_engine.dispose)
+        with test_engine.begin() as connection:
+            connection.execute(
+                text("CREATE TABLE batches (batch_id VARCHAR(64) PRIMARY KEY)")
+            )
+
+        with patch("database.engine", test_engine):
+            database.migrate_v220_columns()
+
+        columns = {
+            column["name"] for column in inspect(test_engine).get_columns("batches")
+        }
+        self.assertIn("site_id", columns)
+        self.assertIn("topology_version_id", columns)
+
     def test_match_run_request_defaults_to_hybrid_without_plate(self):
         request = schemas.MatchRunRequest()
         self.assertEqual(request.mode, "hybrid")
@@ -295,7 +322,7 @@ class BackendRegressionTests(unittest.TestCase):
         result = main.delete_user(
             target_id,
             request=self.request,
-            current_user=self.user,
+            current_user=self.admin,
             db=self.db,
         )
 
@@ -313,13 +340,15 @@ class BackendRegressionTests(unittest.TestCase):
     def test_delete_user_rejects_self_and_last_active_admin(self):
         with self.assertRaises(HTTPException) as self_delete:
             main.delete_user(
-                self.user.id,
+                self.admin.id,
                 request=self.request,
-                current_user=self.user,
+                current_user=self.admin,
                 db=self.db,
             )
         self.assertEqual(self_delete.exception.status_code, 400)
 
+        self.admin.is_active = False
+        self.db.commit()
         target = models.User(
             username="last-admin",
             password_hash="unused",
@@ -332,7 +361,7 @@ class BackendRegressionTests(unittest.TestCase):
             main.delete_user(
                 target.id,
                 request=self.request,
-                current_user=self.user,
+                current_user=self.admin,
                 db=self.db,
             )
         self.assertEqual(last_admin.exception.status_code, 400)
@@ -366,7 +395,7 @@ class BackendRegressionTests(unittest.TestCase):
         result = main.delete_camera(
             camera.cam_id,
             request=self.request,
-            current_user=self.user,
+            current_user=self.admin,
             db=self.db,
         )
 
@@ -409,7 +438,7 @@ class BackendRegressionTests(unittest.TestCase):
             main.delete_camera(
                 self.camera.cam_id,
                 request=self.request,
-                current_user=self.user,
+                current_user=self.admin,
                 db=self.db,
             )
         self.assertEqual(job_conflict.exception.status_code, 409)
@@ -440,7 +469,7 @@ class BackendRegressionTests(unittest.TestCase):
             main.delete_camera(
                 config_camera.cam_id,
                 request=self.request,
-                current_user=self.user,
+                current_user=self.admin,
                 db=self.db,
             )
         self.assertEqual(config_job_conflict.exception.status_code, 409)
@@ -460,7 +489,7 @@ class BackendRegressionTests(unittest.TestCase):
             main.delete_camera(
                 event_camera.cam_id,
                 request=self.request,
-                current_user=self.user,
+                current_user=self.admin,
                 db=self.db,
             )
         self.assertEqual(event_conflict.exception.status_code, 409)
@@ -491,7 +520,7 @@ class BackendRegressionTests(unittest.TestCase):
                         start_time_source="estimated",
                         batch_id=self.batch.batch_id,
                         video_id=None,
-                        current_user=self.user,
+                        current_user=self.admin,
                         db=self.db,
                     )
 
@@ -513,11 +542,18 @@ class BackendRegressionTests(unittest.TestCase):
             role="user",
             is_active=True,
         )
+        self.admin = models.User(
+            username="admin-tester",
+            password_hash="unused",
+            role="admin",
+            is_active=True,
+        )
         self.camera = models.Camera(cam_id="camera-1", cam_name="Camera 1")
         self.batch = models.Batch(batch_id="batch-1", total_jobs=2)
-        self.db.add_all([self.user, self.camera, self.batch])
+        self.db.add_all([self.user, self.admin, self.camera, self.batch])
         self.db.commit()
         self.db.refresh(self.user)
+        self.db.refresh(self.admin)
         self.request = Request(
             {"type": "http", "headers": [], "client": ("127.0.0.1", 1234)}
         )
@@ -534,9 +570,189 @@ class BackendRegressionTests(unittest.TestCase):
             start_time_source="estimated",
             batch_id=batch_id,
             video_id=None,
-            current_user=self.user,
+            current_user=self.admin,
             db=self.db,
         )
+
+    @staticmethod
+    def asgi_request(path, method, token, body=b"", content_type="application/json"):
+        sent = []
+        request_sent = False
+        path_only, _, query = path.partition("?")
+        headers = [
+            (b"host", b"testserver"),
+            (b"authorization", f"Bearer {token}".encode()),
+        ]
+        if content_type:
+            headers.append((b"content-type", content_type.encode()))
+        if body:
+            headers.append((b"content-length", str(len(body)).encode()))
+
+        async def receive():
+            nonlocal request_sent
+            if request_sent:
+                return {"type": "http.disconnect"}
+            request_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": path_only,
+            "raw_path": path_only.encode(),
+            "query_string": query.encode(),
+            "root_path": "",
+            "headers": headers,
+            "client": ("testclient", 50000),
+            "server": ("testserver", 80),
+        }
+        asyncio.run(main.app(scope, receive, send))
+        response_start = next(message for message in sent if message["type"] == "http.response.start")
+        response_body = b"".join(
+            message.get("body", b"")
+            for message in sent
+            if message["type"] == "http.response.body"
+        )
+        return response_start["status"], response_body
+
+    def test_write_endpoints_require_admin_and_admin_token_can_write(self):
+        test_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        models.Base.metadata.create_all(bind=test_engine)
+        TestSession = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+        with TestSession() as seed_db:
+            user = models.User(
+                username="api-user",
+                password_hash="unused",
+                role="user",
+                is_active=True,
+            )
+            admin = models.User(
+                username="api-admin",
+                password_hash="unused",
+                role="admin",
+                is_active=True,
+            )
+            camera_a = models.Camera(cam_id="api-camera-a", cam_name="A")
+            camera_b = models.Camera(cam_id="api-camera-b", cam_name="B")
+            batch = models.Batch(batch_id="api-batch", total_jobs=1)
+            vehicle_a = models.Vehicle(vehicle_id="api-tracklet-a")
+            vehicle_b = models.Vehicle(vehicle_id="api-tracklet-b")
+            seed_db.add_all([user, admin, camera_a, camera_b, batch, vehicle_a, vehicle_b])
+            seed_db.flush()
+            seed_db.add_all(
+                [
+                    models.Event(
+                        batch_id=batch.batch_id,
+                        cam_id=camera_a.cam_id,
+                        vehicle_id=vehicle_a.vehicle_id,
+                    ),
+                    models.Event(
+                        batch_id=batch.batch_id,
+                        cam_id=camera_b.cam_id,
+                        vehicle_id=vehicle_b.vehicle_id,
+                    ),
+                ]
+            )
+            seed_db.commit()
+            user_token = create_access_token(user)
+            admin_token = create_access_token(admin)
+
+        def override_get_db():
+            with TestSession() as session:
+                yield session
+
+        previous_overrides = main.app.dependency_overrides.copy()
+        main.app.dependency_overrides[get_db] = override_get_db
+        multipart_boundary = "backend-regression-boundary"
+        upload_body = (
+            f"--{multipart_boundary}\r\n"
+            'Content-Disposition: form-data; name="video_file"; filename="clip.mp4"\r\n'
+            "Content-Type: video/mp4\r\n\r\nvideo\r\n"
+            f"--{multipart_boundary}\r\n"
+            'Content-Disposition: form-data; name="camera_id"\r\n\r\napi-camera-a\r\n'
+            f"--{multipart_boundary}\r\n"
+            'Content-Disposition: form-data; name="start_time"\r\n\r\n'
+            "2026-01-01T10:00:00+07:00\r\n"
+            f"--{multipart_boundary}\r\n"
+            'Content-Disposition: form-data; name="batch_id"\r\n\r\napi-batch\r\n'
+            f"--{multipart_boundary}--\r\n"
+        ).encode()
+        try:
+            create_body = json.dumps(
+                {"batch_id": "api-created-batch", "total_jobs": 1}
+            ).encode()
+            decision_body = json.dumps(
+                {
+                    "tracklet_a": "api-tracklet-a",
+                    "tracklet_b": "api-tracklet-b",
+                    "decision": "same",
+                }
+            ).encode()
+            forbidden_requests = [
+                ("/api/v1/batches", "POST", create_body, "application/json"),
+                (
+                    "/api/v1/jobs/upload",
+                    "POST",
+                    upload_body,
+                    f"multipart/form-data; boundary={multipart_boundary}",
+                ),
+                (
+                    "/api/v1/batches/api-batch/decisions",
+                    "PUT",
+                    decision_body,
+                    "application/json",
+                ),
+            ]
+            for path, method, body, content_type in forbidden_requests:
+                status_code, _ = self.asgi_request(
+                    path, method, user_token, body, content_type
+                )
+                self.assertEqual(status_code, 403, f"{method} {path}")
+
+            status_code, response_body = self.asgi_request(
+                "/api/v1/batches",
+                "POST",
+                admin_token,
+                create_body,
+                "application/json",
+            )
+            self.assertEqual(status_code, 200, response_body.decode())
+
+            with tempfile.TemporaryDirectory() as upload_dir:
+                with patch.object(main, "UPLOADS_DIR", Path(upload_dir)), patch.object(
+                    main, "_probe_video_dimensions", return_value=None
+                ):
+                    status_code, response_body = self.asgi_request(
+                        "/api/v1/jobs/upload",
+                        "POST",
+                        admin_token,
+                        upload_body,
+                        f"multipart/form-data; boundary={multipart_boundary}",
+                    )
+            self.assertEqual(status_code, 200, response_body.decode())
+
+            status_code, response_body = self.asgi_request(
+                "/api/v1/batches/api-batch/decisions",
+                "PUT",
+                admin_token,
+                decision_body,
+                "application/json",
+            )
+            self.assertEqual(status_code, 200, response_body.decode())
+        finally:
+            main.app.dependency_overrides.clear()
+            main.app.dependency_overrides.update(previous_overrides)
+            test_engine.dispose()
 
     def assert_upload_error(self, expected_status, batch_id, camera_id="camera-1"):
         with self.assertRaises(HTTPException) as raised:
@@ -586,7 +802,7 @@ class BackendRegressionTests(unittest.TestCase):
             .filter_by(action="UPLOAD_VIDEO", target_id=result["job_id"])
             .one()
         )
-        self.assertEqual(audit.user_id, self.user.id)
+        self.assertEqual(audit.user_id, self.admin.id)
 
     def add_processing_job(self, retry_count=0, last_heartbeat_at=None):
         job = models.Job(
@@ -744,7 +960,7 @@ class BackendRegressionTests(unittest.TestCase):
                 decision="same",
             ),
             request=self.request,
-            current_user=self.user,
+            current_user=self.admin,
             db=self.db,
         )
         audit = (
@@ -753,7 +969,7 @@ class BackendRegressionTests(unittest.TestCase):
             .one()
         )
         self.assertEqual(result["decision"], "same")
-        self.assertEqual(audit.user_id, self.user.id)
+        self.assertEqual(audit.user_id, self.admin.id)
 
     def test_expired_video_returns_storage_expiry_404_before_ffmpeg(self):
         self.db.add(
