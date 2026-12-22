@@ -1,9 +1,21 @@
-const API_BASE = (import.meta.env.VITE_API_URL ?? "").replace(
-  /\/$/,
-  "",
-);
+import { filterJourneys, filterSightings, readEventPages, trackletDetails } from "./lib/teamApi.js";
+
+// The team's existing API exposes sightings. Enable the new endpoints only on upgraded servers.
+export const extendedApi = import.meta.env.VITE_EXTENDED_API === "true";
+export const preview = import.meta.env.G310_PREVIEW === "true";
+const API_BASE = preview ? "" : (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 export const TOKEN_KEY = "mtmct_access_token";
 export const USER_KEY = "mtmct_user";
+
+export function resolveApiUrl(value) {
+  const url = String(value || "");
+  if (!url) return "";
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(url)) return url;
+
+  const base = API_BASE.replace(/\/+$/, "");
+  const path = base && url.startsWith(base) ? url.slice(base.length) : url;
+  return `${base}/${path.replace(/^\/+/, "")}`;
+}
 
 function formatApiError(status, body, path) {
   const detail = body?.detail;
@@ -17,45 +29,25 @@ function formatApiError(status, body, path) {
       ? detail
       : body?.message;
 
-  if (status === 400) {
-    return `Dữ liệu không hợp lệ${detailText ? `: ${detailText}` : "."}`;
-  }
-  if (status === 404 && isVideoUpload) {
-    return `Không tìm thấy batch_id hoặc camera_id${detailText ? `: ${detailText}` : "."}`;
-  }
+  if (status === 400) return `Dữ liệu không hợp lệ${detailText ? `: ${detailText}` : "."}`;
+  if (status === 404 && isVideoUpload) return `Không tìm thấy đợt hoặc camera${detailText ? `: ${detailText}` : "."}`;
   if (status === 409 && isVideoUpload) {
-    const cameraConflict = detailText?.toLowerCase().includes("camera");
-    return cameraConflict
-      ? `Camera này đã được upload trong Batch hiện tại. Vui lòng chọn camera khác. Chi tiết: ${detailText}`
-      : `Batch đang xung đột hoặc không thể nhận thêm video${detailText ? `: ${detailText}` : "."}`;
+    return detailText?.toLowerCase().includes("camera")
+      ? `Camera này đã có video trong đợt. Chi tiết: ${detailText}`
+      : `Đợt video không thể nhận thêm file${detailText ? `: ${detailText}` : "."}`;
   }
-  if (status === 413 && isVideoUpload) {
-    return "Tệp video vượt quá giới hạn tối đa 2.5 GB của máy chủ.";
-  }
-  if (status === 429 && isVideoUpload) {
-    return `Hàng đợi xử lý đang đầy. Vui lòng chờ AI Worker xử lý bớt rồi thử lại.${detailText ? ` ${detailText}` : ""}`;
-  }
-  if (status === 409 && isKaggleTrigger) {
-    return `Không thể kích hoạt Kaggle khi Worker đang online hoặc đang trong cooldown.${detailText ? ` ${detailText}` : ""}`;
-  }
-  if (status === 429 && isKaggleTrigger) {
-    return `Yêu cầu kích hoạt Kaggle bị giới hạn. Vui lòng chờ rồi thử lại.${detailText ? ` ${detailText}` : ""}`;
-  }
-  if (status === 503 && isKaggleTrigger) {
-    return `Kaggle hiện chưa sẵn sàng hoặc thiếu cấu hình trên máy chủ.${detailText ? ` ${detailText}` : ""}`;
-  }
-  if (status === 422 && isBatchMatch) {
-    return `Không thể chạy ghép: dữ liệu đầu vào hoặc vector đặc trưng chưa sẵn sàng.${detailText ? ` ${detailText}` : ""}`;
-  }
-  if (status === 404 && isVideoStreamUrl) {
-    return `Video gốc đã quá hạn lưu trữ 7 ngày hoặc không còn trên máy chủ.${detailText ? ` ${detailText}` : ""}`;
-  }
+  if (status === 413 && isVideoUpload) return "Tệp video vượt quá giới hạn 2,5 GB của máy chủ.";
+  if (status === 429 && isVideoUpload) return `Hàng đợi xử lý đang đầy.${detailText ? ` ${detailText}` : ""}`;
+  if (status === 409 && isKaggleTrigger) return `Không thể kích hoạt Kaggle khi máy đang chạy hoặc đang chờ.${detailText ? ` ${detailText}` : ""}`;
+  if (status === 503 && isKaggleTrigger) return `Kaggle chưa sẵn sàng trên máy chủ.${detailText ? ` ${detailText}` : ""}`;
+  if (status === 422 && isBatchMatch) return `Dữ liệu đầu vào hoặc đặc trưng chưa sẵn sàng để ghép.${detailText ? ` ${detailText}` : ""}`;
+  if (status === 404 && isVideoStreamUrl) return `Video gốc đã quá hạn lưu trữ 7 ngày hoặc không còn trên máy chủ.`;
   return detailText || `Lỗi máy chủ (${status})`;
 }
 
 function handleAuthResponse(status, path) {
-  const isLoginRequest = path.split("?")[0] === "/api/v1/auth/login";
-  if (status === 401 && !isLoginRequest) {
+  const cleanPath = path.split("?")[0];
+  if (status === 401 && cleanPath !== "/api/v1/auth/login") {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     window.dispatchEvent(new Event("auth:expired"));
@@ -65,7 +57,7 @@ function handleAuthResponse(status, path) {
 }
 
 async function responseError(response, path) {
-  let body;
+  let body = null;
   try {
     body = await response.json();
   } catch {
@@ -77,78 +69,21 @@ async function responseError(response, path) {
 }
 
 export async function apiFetch(path, { token, ...options } = {}) {
-  if (!API_BASE) {
-    throw new Error("Chưa cấu hình VITE_API_URL cho Frontend.");
-  }
   const headers = new Headers(options.headers || {});
   if (options.body instanceof FormData) headers.delete("Content-Type");
-  const isLoginRequest = path.split("?")[0] === "/api/v1/auth/login";
-  const accessToken = token || (!isLoginRequest && localStorage.getItem(TOKEN_KEY));
-  if (accessToken && !isLoginRequest) {
-    headers.set("Authorization", `Bearer ${accessToken}`);
-  }
+  const isLogin = path.split("?")[0] === "/api/v1/auth/login";
+  const accessToken = token || (!isLogin && localStorage.getItem(TOKEN_KEY));
+  if (accessToken && !isLogin) headers.set("Authorization", `Bearer ${accessToken}`);
 
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
-
+  const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
   handleAuthResponse(response.status, path);
   return response;
 }
 
 export async function request(path, options = {}) {
   const response = await apiFetch(path, options);
-  if (!response.ok) {
-    throw await responseError(response, path);
-  }
-
+  if (!response.ok) throw await responseError(response, path);
   return response.status === 204 ? null : response.json();
-}
-
-export function sealBatch(batchId, options = {}) {
-  return request(`/api/v1/batches/${encodeURIComponent(batchId)}/seal`, {
-    ...options,
-    method: "POST",
-  });
-}
-
-export function listCameraConfigs(cameraId) {
-  return request(`/api/v1/cameras/${encodeURIComponent(cameraId)}/configs`);
-}
-
-export function createCameraConfig(cameraId, payload) {
-  return request(`/api/v1/cameras/${encodeURIComponent(cameraId)}/configs`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-}
-
-export function activateCameraConfig(cameraId, config) {
-  return createCameraConfig(cameraId, {
-    view: config.view,
-    frame_width: config.frame_width,
-    frame_height: config.frame_height,
-    roi: config.roi,
-  });
-}
-
-export function listTopologies(siteId) {
-  return request(`/api/v1/sites/${encodeURIComponent(siteId)}/topologies`);
-}
-
-export function saveTopology(siteId, payload) {
-  return request(`/api/v1/sites/${encodeURIComponent(siteId)}/topologies`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function getVideoFirstFrame(videoId) {
-  const path = `/api/v1/videos/${encodeURIComponent(videoId)}/first-frame`;
-  return getAuthenticatedBlobUrl(path);
 }
 
 export async function getAuthenticatedBlobUrl(path) {
@@ -157,267 +92,372 @@ export async function getAuthenticatedBlobUrl(path) {
   return URL.createObjectURL(await response.blob());
 }
 
-export async function getBatchDetails(batchId) {
-  return request(`/api/v1/batches/${encodeURIComponent(batchId)}`);
-}
+// === Health & Overview ===
+export const getHealth = () => request("/health");
+export const getOverviewStats = (token) => request("/api/v1/stats/overview", { token });
 
-export async function listMatchRuns(batchId) {
-  return request(`/api/v1/batches/${encodeURIComponent(batchId)}/match-runs`);
-}
-
-export function getWorkerStatus() {
-  return request("/api/v1/worker/status");
-}
-
-export function triggerKaggle() {
-  return request("/api/v1/worker/trigger-kaggle", { method: "POST" });
-}
-
-export function runBatchMatch(batchId, options = {}) {
-  const payload = typeof options === "string" ? { mode: options } : options;
-  return request(`/api/v1/batches/${encodeURIComponent(batchId)}/match`, {
+// === Auth & Users ===
+export const loginRequest = (username, password) =>
+  request("/api/v1/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload || {}),
+    body: JSON.stringify({ username, password }),
   });
+
+export const getMe = (token) => request("/api/v1/auth/me", { token });
+
+export const changePassword = (oldPassword, newPassword) =>
+  request("/api/v1/auth/change-password", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+  });
+
+export const listUsers = () => request("/api/v1/users");
+export const createUser = (payload) =>
+  request("/api/v1/users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const updateUser = (userId, payload) =>
+  request(`/api/v1/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const deleteUser = (userId) =>
+  request(`/api/v1/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+
+export const listAuditLogs = (limit = 100) => request(`/api/v1/audit-logs?limit=${limit}`);
+
+// === Cameras & Topologies ===
+export const listCameras = (token) => request("/api/v1/cameras", { token });
+export const createCamera = (payload) =>
+  request("/api/v1/cameras", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const deleteCamera = (camId) =>
+  request(`/api/v1/cameras/${encodeURIComponent(camId)}`, { method: "DELETE" });
+
+export const listCameraConfigs = (cameraId) =>
+  request(`/api/v1/cameras/${encodeURIComponent(cameraId)}/configs`);
+export const createCameraConfig = (cameraId, payload) =>
+  request(`/api/v1/cameras/${encodeURIComponent(cameraId)}/configs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const listTopologies = (siteId) =>
+  request(`/api/v1/sites/${encodeURIComponent(siteId)}/topologies`);
+export const saveTopology = (siteId, payload) =>
+  request(`/api/v1/sites/${encodeURIComponent(siteId)}/topologies`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+// === Batches, Jobs & Worker ===
+export const listBatches = (limit = 50, token, offset = 0) =>
+  request(`/api/v1/batches?offset=${offset}&limit=${limit}`, { token });
+export async function listAllBatches(token) {
+  const batches = new Map();
+  let offset = 0;
+  while (true) {
+    const { data, total } = await listBatches(100, token, offset);
+    data.forEach((item) => batches.set(item.batch_id, item));
+    offset += data.length;
+    if (!data.length || offset >= total) return { data: Array.from(batches.values()) };
+  }
 }
 
-export function saveMatchDecision(batchId, decision) {
-  return request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions`, {
+export const createBatch = (payload) =>
+  request("/api/v1/batches", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const getBatchDetails = (batchId) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}`);
+export const deleteBatch = (batchId) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}`, { method: "DELETE" });
+export const sealBatch = (batchId) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/seal`, { method: "POST" });
+export const getJobDetails = (jobId) =>
+  request(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+export const getWorkerStatus = () => request("/api/v1/worker/status");
+export const triggerKaggle = () => request("/api/v1/worker/trigger-kaggle", { method: "POST" });
+
+// === Media ===
+export const getVideoFirstFrame = (videoId) =>
+  getAuthenticatedBlobUrl(`/api/v1/videos/${encodeURIComponent(videoId)}/first-frame`);
+export const getVideoStreamUrl = (videoId) =>
+  request(`/api/v1/videos/${encodeURIComponent(videoId)}/stream-url`);
+
+// === Matching Review & Search ===
+const readRuns = (batchId, signal) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/match-runs`, { signal });
+const readCandidates = (batchId, status = "all") =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/candidates?status=${encodeURIComponent(status)}`);
+
+async function withDetails(batchId, response) {
+  if (response.tracklets || !response.data.length) return response;
+  const events = await readEventPages(readEvents, { batch_id: batchId, sort: "asc" });
+  return { ...response, tracklets: trackletDetails(events) };
+}
+
+export const listMatchRuns = async (batchId) => withDetails(batchId, await readRuns(batchId));
+export const listCandidates = async (batchId, status) => withDetails(batchId, await readCandidates(batchId, status));
+
+export const runBatchMatch = (batchId, payload = {}) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/match`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const listMatchDecisions = (batchId) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions`);
+const splitOnServer = (batchId, payload) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/split`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const saveMatchDecision = (batchId, decision) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(decision),
   });
-}
-
-export function listMatchDecisions(batchId) {
-  return request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions`);
-}
-
-async function getAllTrajectoryEvents(filters = {}) {
-  const limit = 200;
-  const events = [];
-  let offset = 0;
-  let total = Infinity;
-
-  while (offset < total) {
-    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-    [
-      "batch_id",
-      "plate_text",
-      "global_id",
-      "vehicle_type",
-      "color",
-      "cam_id",
-      "match_method",
-      "start_time",
-      "end_time",
-    ].forEach((key) => {
-      if (filters[key]) params.set(key, filters[key]);
-    });
-    const result = await request(`/api/v1/events/search?${params.toString()}`);
-    const page = result.data || [];
-    events.push(...page);
-    total = Number(result.total || 0);
-    if (!page.length) break;
-    offset += page.length;
+export async function splitJourney(batchId, payload) {
+  if (extendedApi) return splitOnServer(batchId, payload);
+  const events = await readEventPages(readEvents, { batch_id: batchId, global_id: payload.global_id });
+  const target = events.find((ev) => ev.event_id === payload.event_id)?.vehicle_id;
+  if (!target || events.length !== payload.event_ids.length || events.some((ev) => !payload.event_ids.includes(ev.event_id))) {
+    throw new Error("Hành trình đã thay đổi. Hãy mở lại trước khi tách.");
   }
-  return events;
+  const others = [...new Set(events.map((ev) => ev.vehicle_id))].filter((id) => id !== target);
+  if (!others.length || others.some((id) => !id)) throw new Error("Thiếu mã xe để tách hành trình.");
+  let saved = 0;
+  for (const other of others) {
+    try {
+      await saveMatchDecision(batchId, { tracklet_a: target, tracklet_b: other, decision: "different" });
+      saved += 1;
+    } catch (err) {
+      throw new Error("Đã lưu " + saved + "/" + others.length + " cặp. Kiểm tra trước khi ghép lại. " + err.message);
+    }
+  }
 }
 
-function mostCommonValue(values) {
-  const counts = new Map();
-  values.filter(Boolean).forEach((value) => {
-    const key = String(value).trim();
-    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+export const deleteMatchDecision = (batchId, trackletA, trackletB) => {
+  const params = new URLSearchParams({ tracklet_a: trackletA, tracklet_b: trackletB });
+  return request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions?${params.toString()}`, {
+    method: "DELETE",
   });
-  return Array.from(counts.entries()).sort((left, right) => right[1] - left[1])[0]?.[0] || null;
+};
+export const decideCandidateById = (candidateId, decision) =>
+  request(`/api/v1/candidates/${encodeURIComponent(candidateId)}/decide`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision }),
+  });
+
+const readEvents = (paramsObj = {}, token, signal) => {
+  const params = new URLSearchParams();
+  Object.entries(paramsObj).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && String(v).trim() !== "") params.set(k, String(v).trim());
+  });
+  return request(`/api/v1/events/search?${params.toString()}`, { token, signal });
+};
+
+export async function searchEventsApi(params = {}, token, signal) {
+  if (extendedApi || !(params.has_image || params.plate_text || params.color)) return readEvents(params, token, signal);
+  const { has_image, plate_text, color, limit = 50, offset = 0, ...filters } = params;
+  const events = await readEventPages(readEvents, filters, token, signal);
+  const matches = filterSightings(events, { has_image, plate_text, color });
+  return { data: matches.slice(offset, offset + limit), total: matches.length, limit, offset };
 }
 
-function buildVehicleTracks(events, activeRun) {
-  const assignmentsByTracklet = new Map(
-    (activeRun?.assignments || []).map((assignment) => [assignment.tracklet_id, assignment]),
-  );
-  const groups = new Map();
-  events
-    .slice()
-    .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp))
-    .forEach((event) => {
-      const identity = event.global_id || event.vehicle_id || `event-${event.event_id}`;
-      const key = `${event.batch_id || ""}:${identity}`;
-      const assignment = assignmentsByTracklet.get(event.vehicle_id);
-      const enrichedEvent = {
-        ...event,
-        match_score: assignment?.min_score ?? null,
-        assignment_method: assignment?.method || event.match_method || null,
-      };
-      if (!groups.has(key)) {
-        groups.set(key, {
-          key,
-          global_id: event.global_id || null,
-          vehicle_id: event.vehicle_id || null,
-          batch_id: event.batch_id || null,
-          plate_text: event.plate_text || assignment?.plate_text || null,
-          vehicle_type: event.vehicle_type || assignment?.vehicle_type || null,
-          color: event.color || null,
-          events: [],
-        });
-      }
-      const track = groups.get(key);
-      track.events.push(enrichedEvent);
-      if (!track.plate_text && (event.plate_text || assignment?.plate_text)) {
-        track.plate_text = event.plate_text || assignment.plate_text;
-      }
-      if (!track.vehicle_type && (event.vehicle_type || assignment?.vehicle_type)) {
-        track.vehicle_type = event.vehicle_type || assignment?.vehicle_type;
-      }
-    });
+export async function listReports(token) {
+  const { data } = await request("/api/v1/reports", { token });
+  return data.map((r) => ({
+    ...r,
+    car: `${r.plate_text || "Chưa đọc biển"} · ${r.camera_id}`,
+    what: `Lần xuất hiện ở ${r.camera_id} không phải xe này`,
+    when: r.created_at,
+  }));
+}
 
-  return Array.from(groups.values()).map((track) => {
-    const cameraIds = Array.from(new Set(track.events.map((event) => event.cam_id).filter(Boolean)))
-      .sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
-    const trackletScores = new Map();
-    track.events.forEach((event) => {
-      if (
-        event.vehicle_id
-        && event.match_score !== null
-        && event.match_score !== undefined
-        && Number.isFinite(Number(event.match_score))
-      ) {
-        trackletScores.set(event.vehicle_id, Number(event.match_score));
-      }
-    });
-    const scores = Array.from(trackletScores.values());
-    const timestamps = track.events
-      .map((event) => Date.parse(event.timestamp))
-      .filter(Number.isFinite);
-    const endTimestamps = track.events
-      .map((event) => Date.parse(event.t_end || event.timestamp))
-      .filter(Number.isFinite);
-    const startMs = timestamps.length ? Math.min(...timestamps) : null;
-    const endMs = endTimestamps.length ? Math.max(...endTimestamps) : null;
-    const startTime = startMs === null ? null : new Date(startMs).toISOString();
-    const endTime = endMs === null ? null : new Date(endMs).toISOString();
-    const durationSeconds = startMs !== null && endMs !== null
-      ? (endMs - startMs) / 1000
-      : null;
+export const submitReport = (event_id, token) => request("/api/v1/reports", {
+  method: "POST",
+  token,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ event_id }),
+});
+
+export const reviewReport = (id, status, token) => request(`/api/v1/reports/${id}`, {
+  method: "PATCH",
+  token,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ status }),
+});
+
+export async function getJourney(event, token) {
+  const eventId = event.event_id;
+  if (!extendedApi) {
+    if (!event.global_id && !event.vehicle_id) return groupEvents([event])[0];
+    const events = await readEventPages(readEvents, {
+      batch_id: event.batch_id, global_id: event.global_id, sort: "asc",
+    }, token);
+    return groupEvents(events).find((tr) => tr.events.some((ev) => ev.event_id === eventId));
+  }
+  const { data } = await request(`/api/v1/events/${eventId}/journey`, { token });
+  return groupEvents(data)[0];
+}
+
+export async function searchJourneys({ cameras, ...filters }, signal) {
+  if (!extendedApi) {
+    const { batch_id, global_id, start_time, end_time } = filters;
+    const events = await readEventPages(readEvents, { batch_id, global_id, start_time, end_time }, undefined, signal);
+    return filterJourneys(groupEvents(events), { ...filters, cameras }, readRuns, signal);
+  }
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(filters)) {
+    if (value !== "") params.set(name, value);
+  }
+  cameras.forEach((id) => params.append("cameras", id));
+  const { data, total } = await request(`/api/v1/journeys?${params}`, { signal });
+  const tracks = groupEvents(data);
+  tracks.sort((a, b) =>
+    (filters.sort === "cams" ? b.camera_count - a.camera_count : 0)
+    || Date.parse(b.start_time) - Date.parse(a.start_time));
+  return { tracks, total };
+}
+
+export async function getJourneyOverview(filters, token) {
+  if (!extendedApi) {
+    const events = await readEventPages(readEvents, { ...filters, sort: "desc" }, token);
+    const groups = groupEvents(events);
+    const multi = groups.filter((tr) => tr.camera_count >= 2);
     return {
-      ...track,
-      color: mostCommonValue(track.events.map((event) => event.color)) || track.color,
-      camera_ids: cameraIds,
-      camera_count: cameraIds.length,
-      start_time: startTime || null,
-      end_time: endTime || null,
-      duration_seconds: Number.isFinite(durationSeconds) ? durationSeconds : null,
-      average_score: scores.length
-        ? scores.reduce((sum, score) => sum + score, 0) / scores.length
-        : null,
-      match_method: track.events.find((event) => event.assignment_method)?.assignment_method || null,
+      counts: { journeys: groups.length, sightings: events.length, multi: multi.length,
+        plated: groups.filter((tr) => tr.plate_text).length },
+      tracks: multi.sort((a, b) => Date.parse(b.start_time) - Date.parse(a.start_time)).slice(0, 6),
+    };
+  }
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, value);
+  }
+  const { data, ...counts } = await request("/api/v1/journeys/overview?" + params, { token });
+  const tracks = groupEvents(data).sort((a, b) => Date.parse(b.start_time) - Date.parse(a.start_time));
+  return { tracks, counts };
+}
+
+function groupEvents(events) {
+  const groups = new Map();
+  events.forEach((ev) => {
+    const key = JSON.stringify([ev.batch_id, ev.global_id || null,
+      ev.global_id ? null : ev.vehicle_id ?? ev.event_id]);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        batch_id: ev.batch_id || "",
+        global_id: ev.global_id || "",
+        vehicle_id: ev.vehicle_id || "",
+        plate_text: "",
+        plate_hits: 0,
+        vehicle_type: ev.vehicle_type || "",
+        color: ev.color || "",
+        events: [],
+      });
+    }
+    const g = groups.get(key);
+    g.events.push(ev);
+    if (ev.plate_text) {
+      if (!g.plate_text) g.plate_text = ev.plate_text;
+      g.plate_hits += 1;
+    }
+    if (!g.vehicle_type && ev.vehicle_type) g.vehicle_type = ev.vehicle_type;
+    if (!g.color && ev.color) g.color = ev.color;
+  });
+
+  return Array.from(groups.values()).map((g) => {
+    g.events.sort((a, b) => Date.parse(a.timestamp || 0) - Date.parse(b.timestamp || 0));
+    const camOrder = [];
+    g.events.forEach((e) => {
+      if (e.cam_id && !camOrder.includes(e.cam_id)) camOrder.push(e.cam_id);
+    });
+    const scores = g.events.map((e) => e.confidence_score).filter((s) => s != null && Number.isFinite(Number(s)));
+    const avgScore = scores.length ? scores.reduce((a, b) => a + Number(b), 0) / scores.length : null;
+    const t0 = g.events[0]?.timestamp || null;
+    const t1 = g.events[g.events.length - 1]?.t_end || g.events[g.events.length - 1]?.timestamp || null;
+    const dur = t0 && t1 ? Math.max(0, (Date.parse(t1) - Date.parse(t0)) / 1000) : null;
+    return {
+      ...g,
+      camera_ids: camOrder,
+      camera_count: camOrder.length,
+      start_time: t0,
+      end_time: t1,
+      duration_seconds: dur,
+      score: avgScore,
     };
   });
 }
 
-export async function listVehicleTracks(filters = {}) {
-  const { mode, minCameraCount, ...eventFilters } = filters;
-  const events = await getAllTrajectoryEvents(eventFilters);
-  let activeRun = null;
-  if (eventFilters.batch_id) {
-    const runResult = await listMatchRuns(eventFilters.batch_id);
-    activeRun = (runResult.data || []).find((run) => run.is_active) || null;
-  }
-  const activeMode = activeRun?.params?.mode || null;
-  const modeMatches = !mode || activeMode === mode;
-  const minimumCameraCount = Math.max(1, Number(minCameraCount) || 1);
-  const tracks = modeMatches ? buildVehicleTracks(events, activeRun) : [];
-  return {
-    tracks: tracks.filter((track) => track.camera_count >= minimumCameraCount),
-    activeRun,
-    activeMode,
-  };
-}
-
-export async function getVehicleTrajectory(filters, trackKey) {
-  const result = await listVehicleTracks(filters);
-  return {
-    ...result,
-    track: result.tracks.find((track) => track.key === trackKey) || null,
-  };
-}
-
-export function uploadVideo(path, formData, onProgress = () => {}, { signal, onAbort } = {}) {
-  if (!API_BASE) {
-    return Promise.reject(new Error("Chưa cấu hình VITE_API_URL cho Frontend."));
-  }
-
+export function uploadVideo(path, formData, onProgress = () => {}, { signal } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     let settled = false;
-    const cleanup = () => {
-      signal?.removeEventListener("abort", abort);
-    };
-    const fail = (error) => {
+    const cleanup = () => signal?.removeEventListener("abort", abort);
+    const fail = (err) => {
       if (settled) return;
       settled = true;
       cleanup();
-      reject(error);
+      reject(err);
     };
     const abort = () => {
       if (xhr.readyState !== XMLHttpRequest.DONE) xhr.abort();
     };
-
     if (signal?.aborted) {
       fail(new DOMException("Đã hủy tải video.", "AbortError"));
       return;
     }
-
     xhr.open("POST", `${API_BASE}${path}`);
     const accessToken = localStorage.getItem(TOKEN_KEY);
     if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
     signal?.addEventListener("abort", abort, { once: true });
-    onAbort?.(abort);
-    xhr.upload.onprogress = (event) => {
-      const loadedMB = event.loaded / (1024 * 1024);
-      const totalMB = event.total / (1024 * 1024);
-      const percent = event.lengthComputable && event.total > 0
-        ? Math.min(100, Math.round((event.loaded / event.total) * 100))
-        : 0;
-      onProgress(percent, loadedMB, totalMB);
-    };
-    xhr.upload.onload = (event) => {
-      onProgress(100, event.loaded / (1024 * 1024), event.total / (1024 * 1024));
+    xhr.upload.onprogress = (ev) => {
+      const pct = ev.lengthComputable && ev.total > 0 ? Math.min(100, Math.round((ev.loaded / ev.total) * 100)) : 0;
+      onProgress(pct, ev.loaded / (1024 * 1024), ev.total / (1024 * 1024));
     };
     xhr.onerror = () => fail(new Error("Không thể kết nối máy chủ khi tải video."));
     xhr.onabort = () => fail(new DOMException("Đã hủy tải video.", "AbortError"));
-    xhr.onload = async () => {
+    xhr.onload = () => {
       handleAuthResponse(xhr.status, path);
       if (xhr.status < 200 || xhr.status >= 300) {
-        let body;
-        try {
-          body = JSON.parse(xhr.responseText);
-        } catch {
-          body = null;
-        }
-        const error = new Error(formatApiError(xhr.status, body, path));
-        error.status = xhr.status;
-        fail(error);
+        let body = null;
+        try { body = JSON.parse(xhr.responseText); } catch {}
+        const err = new Error(formatApiError(xhr.status, body, path));
+        err.status = xhr.status;
+        fail(err);
         return;
       }
-
       try {
-        const result = xhr.status === 204 ? null : JSON.parse(xhr.responseText);
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(result);
+        const res = xhr.status === 204 ? null : JSON.parse(xhr.responseText);
+        if (!settled) {
+          settled = true;
+          cleanup();
+          resolve(res);
+        }
       } catch {
         fail(new Error("Máy chủ trả về phản hồi không hợp lệ sau khi tải video."));
       }
     };
-    try {
-      xhr.send(formData);
-    } catch (error) {
-      fail(error);
-    }
+    try { xhr.send(formData); } catch (e) { fail(e); }
   });
 }
 

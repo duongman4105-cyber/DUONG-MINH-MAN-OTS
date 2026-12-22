@@ -1,0 +1,380 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CheckCircle2, Download, RotateCcw, Sparkles, Video } from "lucide-react";
+import {
+  decideCandidateById,
+  deleteMatchDecision,
+  getBatchDetails,
+  listCandidates,
+  listMatchDecisions,
+  runBatchMatch,
+  saveMatchDecision,
+} from "../api.js";
+import { AuthImage, EmptyState, ErrorState, LoadingSkeleton, Modal, StatusBadge } from "../components/SharedUI.jsx";
+import { labelColor, labelVehicleType } from "../lib/labels.js";
+
+export default function ReviewPage({ batches, initialBatchId, matchSettings, onRefreshGlobal, onOpenVideo, onAskConfirm, onNotify }) {
+  const [batchId, setBatchId] = useState(() => initialBatchId || batches[0]?.batch_id || "");
+  const requestId = useRef(0);
+  const visibleBatch = useRef(batchId);
+  const [term, setTerm] = useState("");
+  const [candidates, setCandidates] = useState([]);
+  const [decisions, setDecisions] = useState([]);
+  const [eventsMap, setEventsMap] = useState(new Map());
+  const [jobs, setJobs] = useState([]);
+  const [statusFilter, setStatusFilter] = useState("pending");
+  const [selectedId, setSelectedId] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  useEffect(() => {
+    if (!batchId && batches[0]?.batch_id) setBatchId(batches[0].batch_id);
+  }, [batches, batchId]);
+
+  const loadBatchReview = useCallback(async () => {
+    const id = ++requestId.current;
+    if (!batchId) {
+      setLoading(false);
+      setError("");
+      setCandidates([]);
+      setDecisions([]);
+      setEventsMap(new Map());
+      setJobs([]);
+      setSelectedId(null);
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setDecisions([]);
+    try {
+      const [candRes, batchRes, decisionRes] = await Promise.all([
+        listCandidates(batchId, "all"),
+        getBatchDetails(batchId),
+        listMatchDecisions(batchId),
+      ]);
+      if (requestId.current !== id) return;
+      setCandidates(candRes.data || []);
+      setDecisions(decisionRes.data || []);
+      setJobs(batchRes.jobs || []);
+      setEventsMap(new Map(Object.entries(candRes.tracklets || {})));
+    } catch (err) {
+      if (requestId.current === id) setError(err.message);
+    } finally {
+      if (requestId.current === id) setLoading(false);
+    }
+  }, [batchId]);
+
+  useEffect(() => {
+    visibleBatch.current = batchId;
+    setCandidates([]);
+    setSelectedId(null);
+    setTerm("");
+    loadBatchReview();
+    return () => { requestId.current += 1; };
+  }, [loadBatchReview]);
+
+  const filtered = useMemo(() => {
+    const q = term.trim().toLowerCase();
+    return candidates.filter((c) => (statusFilter === "all" || c.status === statusFilter)
+      && (!q || [c.tracklet_a, c.tracklet_b, c.camera_a, c.camera_b, c.global_id_a, c.global_id_b,
+        eventsMap.get(c.tracklet_a)?.plate_text, eventsMap.get(c.tracklet_b)?.plate_text]
+        .some((value) => value?.toLowerCase().includes(q))));
+  }, [candidates, statusFilter, term, eventsMap]);
+
+  useEffect(() => {
+    if (!filtered.some((c) => c.id === selectedId)) {
+      setSelectedId(filtered[0]?.id ?? null);
+    }
+  }, [filtered, selectedId]);
+
+  const current = filtered.find((c) => c.id === selectedId) || null;
+  const currentIndex = filtered.findIndex((c) => c.id === selectedId);
+  const evA = current ? eventsMap.get(current.tracklet_a) : null;
+  const evB = current ? eventsMap.get(current.tracklet_b) : null;
+  const jobA = jobs.find((j) => j.camera_id === (current?.camera_a || evA?.cam_id));
+  const jobB = jobs.find((j) => j.camera_id === (current?.camera_b || evB?.cam_id));
+
+  function exportDecisionsCsv() {
+    const columns = ["tracklet_a", "tracklet_b", "decision", "decided_by", "updated_at"];
+    const escapeCsv = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+    const csv = [
+      columns.join(","),
+      ...decisions.map((decision) => columns.map((column) => escapeCsv(decision[column])).join(",")),
+    ].join("\r\n");
+    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "decisions.csv";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 500);
+    onNotify(`Đã xuất ${decisions.length} quyết định đã lưu.`);
+  }
+
+  const saveDraft = useCallback(async (cand, decision) => {
+    if (!cand || saving) return;
+    setSaving(true);
+    try {
+      await saveMatchDecision(batchId, {
+        tracklet_a: cand.tracklet_a,
+        tracklet_b: cand.tracklet_b,
+        decision,
+      });
+      onNotify("Đã lưu quyết định vào hàng chờ. Bấm 'Áp dụng & ghép lại' khi duyệt xong.", false, async () => {
+        await deleteMatchDecision(batchId, cand.tracklet_a, cand.tracklet_b);
+        if (visibleBatch.current === batchId) loadBatchReview();
+      });
+      await loadBatchReview();
+    } catch (err) {
+      onNotify(err.message, true);
+    } finally {
+      setSaving(false);
+    }
+  }, [batchId, saving, loadBatchReview, onNotify]);
+
+  async function decideNow(cand, decision) {
+    if (!cand || saving) return;
+    setSaving(true);
+    try {
+      await decideCandidateById(cand.id, decision);
+      onNotify("Đã chốt quyết định và kích hoạt ghép lại cho đợt.");
+      await Promise.all([loadBatchReview(), onRefreshGlobal()]);
+    } catch (err) {
+      onNotify(err.message, true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function undoDecision(cand) {
+    if (!cand || saving) return;
+    setSaving(true);
+    try {
+      await deleteMatchDecision(batchId, cand.tracklet_a, cand.tracklet_b);
+      onNotify("Đã xóa quyết định đã lưu cho cặp này.");
+      await loadBatchReview();
+    } catch (err) {
+      onNotify(err.message, true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function applyAllAndRematch() {
+    onAskConfirm({
+      title: "Áp dụng quyết định và ghép lại đợt?",
+      body: `Hệ thống sẽ dùng các quyết định đã duyệt để ghép lại hành trình xe trong đợt "${batchId}".`,
+      ok: "Chạy ghép lại",
+      onOk: async () => {
+        setSaving(true);
+        try {
+          await runBatchMatch(batchId, matchSettings || { mode: "hybrid" });
+          onNotify("Đã chạy ghép lại đợt theo quyết định duyệt.");
+          await Promise.all([loadBatchReview(), onRefreshGlobal()]);
+        } catch (err) {
+          onNotify(err.message, true);
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
+  }
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!current || e.target instanceof HTMLElement && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (k === "s") { e.preventDefault(); saveDraft(current, "same"); }
+      if (k === "d") { e.preventDefault(); saveDraft(current, "different"); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [current, saveDraft]);
+
+  return (
+    <div className="page-stack">
+      <div className="page-heading">
+        <div>
+          <span className="eyebrow">KIỂM TRA CẶP NGHI VẤN</span>
+          <h1>Duyệt ghép</h1>
+          <span className="page-sub">Hệ thống chưa chắc hai ảnh là cùng một xe. Phím tắt: S = Cùng xe, D = Khác xe.</span>
+        </div>
+        <div className="heading-actions">
+          <select
+            className="in"
+            onChange={(e) => {
+              setDecisions([]);
+              setBatchId(e.target.value);
+            }}
+            disabled={saving}
+            value={batchId}
+          >
+            <option value="">— Chọn đợt video —</option>
+            {batches.map((b) => (
+              <option key={b.batch_id} value={b.batch_id}>
+                {b.name || b.batch_id}
+              </option>
+            ))}
+          </select>
+          <button
+            className="btn"
+            disabled={!batchId || !decisions.length}
+            onClick={exportDecisionsCsv}
+            type="button"
+          >
+            <Download size={14} /> Xuất decisions.csv ({decisions.length})
+          </button>
+          <button className="btn pri" disabled={!batchId || saving} onClick={applyAllAndRematch} type="button">
+            <Sparkles size={14} /> Áp dụng &amp; ghép lại
+          </button>
+        </div>
+      </div>
+
+      {error && <ErrorState message={error} onRetry={loadBatchReview} />}
+
+      <div className="review-layout">
+        <aside className="card" style={{ padding: 14, display: "grid", gap: 10, alignContent: "start" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <strong style={{ fontSize: 15 }}>Hàng chờ ({filtered.length}) · Đã duyệt {decisions.length}</strong>
+            <select className="in" onChange={(e) => setStatusFilter(e.target.value)} style={{ minHeight: 34 }} value={statusFilter}>
+              <option value="pending">Chờ duyệt</option>
+              <option value="same">Cùng xe</option>
+              <option value="different">Khác xe</option>
+              <option value="all">Tất cả</option>
+            </select>
+          </div>
+          <input className="in" type="search" placeholder="Global ID, camera, mã xe, biển số"
+            aria-label="Lọc cặp xe" value={term} onChange={(e) => setTerm(e.target.value)} />
+          {loading ? (
+            <LoadingSkeleton rows={4} />
+          ) : filtered.length ? (
+            <div style={{ display: "grid", gap: 8, maxHeight: 540, overflowY: "auto" }}>
+              {filtered.map((c) => (
+                <button
+                  className={`queue-card ${c.id === selectedId ? "on" : ""}`}
+                  key={c.id}
+                  onClick={() => setSelectedId(c.id)}
+                  type="button"
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}>
+                    <strong>{c.camera_a || "CAM A"} ↔ {c.camera_b || "CAM B"}</strong>
+                    <StatusBadge status={c.status} />
+                  </div>
+                  <span style={{ fontSize: 12.5, color: "#5b6672" }}>
+                    {c.tracklet_a} ↔ {c.tracklet_b} · điểm {c.score != null ? Number(c.score).toFixed(2) : "—"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <EmptyState description="Không có cặp nghi vấn nào ở trạng thái đã chọn." icon={CheckCircle2} title="Hàng chờ trống" />
+          )}
+        </aside>
+
+        <section className="card" style={{ padding: 18, display: "grid", gap: 16 }}>
+          {current ? (
+            <>
+              <div className="review-pair-nav">
+                <button
+                  className="btn btn-sm"
+                  disabled={currentIndex <= 0}
+                  onClick={() => setSelectedId(filtered[currentIndex - 1]?.id ?? null)}
+                  type="button"
+                >
+                  ‹ Cặp trước
+                </button>
+                <strong>{currentIndex + 1} / {filtered.length}</strong>
+                <button
+                  className="btn btn-sm"
+                  disabled={currentIndex >= filtered.length - 1}
+                  onClick={() => setSelectedId(filtered[currentIndex + 1]?.id ?? null)}
+                  type="button"
+                >
+                  Cặp sau ›
+                </button>
+              </div>
+              <div className="compare-pair-grid">
+                {[
+                  { side: "Xe A", cam: current.camera_a || evA?.cam_id, tracklet: current.tracklet_a, crop: current.crop_a || evA?.image_path, ev: evA, job: jobA },
+                  { side: "Xe B", cam: current.camera_b || evB?.cam_id, tracklet: current.tracklet_b, crop: current.crop_b || evB?.image_path, ev: evB, job: jobB },
+                ].map((item) => (
+                  <article className="card" key={item.side} style={{ padding: 14, display: "grid", gap: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong>{item.side} · {item.cam || "Camera"}</strong>
+                      <span className="plate-chip">{item.ev?.plate_text || "Chưa đọc biển"}</span>
+                    </div>
+                    <button
+                      aria-label={`Phóng to ảnh ${item.side}`}
+                      className="review-crop-button"
+                      onClick={() => setLightboxOpen(true)}
+                      type="button"
+                    >
+                      <AuthImage className="review-large-crop" path={item.crop} />
+                    </button>
+                    <div style={{ fontSize: 13.5, color: "#5b6672", display: "grid", gap: 2 }}>
+                      <span>Loại: <b>{labelVehicleType(item.ev?.vehicle_type)}</b> · Màu: <b>{labelColor(item.ev?.color)}</b></span>
+                      <span>Tracklet: {item.tracklet}</span>
+                    </div>
+                    <button
+                      className="btn btn-sm"
+                      disabled={!item.job?.video_id}
+                      onClick={() => {
+                        const offset = (Date.parse(item.ev?.timestamp) - Date.parse(item.job?.start_time)) / 1000;
+                        if (item.job?.video_id) onOpenVideo(item.job.video_id, Number.isFinite(offset) ? Math.max(0, offset - 1) : 0);
+                      }}
+                      type="button"
+                    >
+                      <Video size={13} /> Xem video {item.cam}
+                    </button>
+                  </article>
+                ))}
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, paddingTop: 10, borderTop: "1px solid #eef1f4" }}>
+                <button className="btn pri" disabled={saving} onClick={() => saveDraft(current, "same")} type="button">
+                  Cùng một xe (S)
+                </button>
+                <button className="btn btn-danger" disabled={saving} onClick={() => saveDraft(current, "different")} type="button">
+                  Khác xe (D)
+                </button>
+                <button className="btn" disabled={saving} onClick={() => decideNow(current, "same")} type="button">
+                  <Sparkles size={14} /> Chốt cùng xe &amp; ghép lại
+                </button>
+                {current.status !== "pending" && (
+                  <button className="btn" disabled={saving} onClick={() => undoDecision(current)} type="button">
+                    <RotateCcw size={14} /> Hoàn tác quyết định
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <EmptyState description="Chọn một cặp nghi vấn ở cột bên trái để đối chiếu ảnh và video." icon={CheckCircle2} title="Chưa chọn cặp để duyệt" />
+          )}
+        </section>
+      </div>
+      {lightboxOpen && current && (
+        <Modal onClose={() => setLightboxOpen(false)} title={`Đối chiếu ảnh · ${current.camera_a || "Xe A"} / ${current.camera_b || "Xe B"}`} wide>
+          <div className="review-lightbox-grid">
+            {[
+              { label: "Xe A", camera: current.camera_a || evA?.cam_id, crop: current.crop_a || evA?.image_path },
+              { label: "Xe B", camera: current.camera_b || evB?.cam_id, crop: current.crop_b || evB?.image_path },
+            ].map((item) => (
+              <div key={item.label}>
+                <strong>{item.label} · {item.camera || "Camera"}</strong>
+                <AuthImage alt={`Ảnh phóng to ${item.label}`} className="review-lightbox-crop" path={item.crop} />
+              </div>
+            ))}
+          </div>
+          <div className="modal-actions">
+            <button className="btn pri" disabled={saving} onClick={() => { setLightboxOpen(false); saveDraft(current, "same"); }} type="button">
+              Cùng xe
+            </button>
+            <button className="btn btn-danger-outline" disabled={saving} onClick={() => { setLightboxOpen(false); saveDraft(current, "different"); }} type="button">
+              Khác xe
+            </button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
