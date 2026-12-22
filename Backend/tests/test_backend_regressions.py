@@ -82,10 +82,27 @@ class BackendRegressionTests(unittest.TestCase):
         )
 
         self.assertEqual(config["mode"], "hybrid")
-        self.assertEqual(config["hybrid"], HYBRID_033)
+        hybrid = dict(config["hybrid"])
+        person = hybrid.pop("person")
+        self.assertEqual(hybrid, HYBRID_033)
+        # đợt chỉ có FastReID → giữ đúng hành vi 0.3.3
+        self.assertIs(person["enabled"], False)
+        self.assertEqual(config["group_rule"], "mean")
         self.assertEqual(config["mutual"], MUTUAL_033)
         self.assertEqual(config["plate"], {"enabled": False})
         self.assertEqual(config["color"], {"enabled": False})
+
+    def test_build_matching_config_turns_on_person_reid_for_engine_035_batches(self):
+        models_035 = ["fastreid_sbs_r50ibn_veri", "clipreid_person_vitb16"]
+        config = build_matching_config(None, {"CAM1": "front"}, [], [], models_035)
+        self.assertEqual(config["hybrid"]["person"],
+                         {"enabled": True, "model": "clipreid_person_vitb16", "weight": 2.0})
+        self.assertEqual(config["group_rule"], "max")
+        config = build_matching_config(
+            {"person_enabled": False, "group_rule": "mean", "person_weight": 3}, {}, [], [], models_035)
+        self.assertIs(config["hybrid"]["person"]["enabled"], False)
+        self.assertEqual(config["hybrid"]["person"]["weight"], 3.0)
+        self.assertEqual(config["group_rule"], "mean")
 
     def test_match_run_advanced_options_override_copied_engine_config(self):
         config = build_matching_config(

@@ -83,6 +83,10 @@ class MatchRunRequest(BaseModel):
     same_view_thr_candidate: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     cross_view_thr_auto: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     cross_view_thr_candidate: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    # engine 0.3.5: None = tự động (bật Re-ID người + luật "max" nếu đợt có vector người, không thì như 0.3.3)
+    person_enabled: Optional[bool] = None
+    person_weight: Optional[float] = Field(default=None, ge=0.5, le=5.0)
+    group_rule: Optional[Literal["mean", "max"]] = None
 
     @model_validator(mode="after")
     def validate_view_thresholds(self):
