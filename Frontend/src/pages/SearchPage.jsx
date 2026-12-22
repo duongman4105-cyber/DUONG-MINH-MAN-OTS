@@ -135,6 +135,19 @@ export default function SearchPage({
           </div>
 
           <label className="filter-block">
+            <span className="lbl">Tìm phương tiện theo đợt (Batch)</span>
+            <select className="in" onChange={change("batch")} value={batch}>
+              <option value="">Tất cả đợt</option>
+              {batches.map((b) => (
+                <option key={b.batch_id} value={b.batch_id}>
+                  {b.name ? `${b.name} · ` : ""}{b.batch_id}
+                </option>
+              ))}
+            </select>
+            <small className="muted-hint">Chọn một đợt để giới hạn kết quả tìm xe.</small>
+          </label>
+
+          <label className="filter-block">
             <span className="lbl">Thời gian ghi nhận</span>
             <select className="in" value={period} onChange={change("period")}>
               <option value="all">Tất cả thời gian</option>
@@ -156,16 +169,8 @@ export default function SearchPage({
           )}
 
           <details className="advanced-search">
-            <summary>Bộ lọc nâng cao{(batch || gid || method || mode || minCams > 2) && " · Đang dùng"}</summary>
+            <summary>Bộ lọc nâng cao{(gid || method || mode || minCams > 2) && " · Đang dùng"}</summary>
             <div className="field-stack">
-              <label><span className="lbl">Đợt video</span>
-                <select className="in" onChange={change("batch")} value={batch}>
-                  <option value="">Tất cả đợt</option>
-                  {batches.map((b) => <option key={b.batch_id} value={b.batch_id}>
-                    {b.name ? b.name + " · " : ""}{b.batch_id}
-                  </option>)}
-                </select>
-              </label>
               <label><span className="lbl">Global ID</span>
                 <input className="in" value={gid} onChange={change("gid")} placeholder="Nhập mã đầy đủ" />
               </label>

@@ -90,6 +90,71 @@ const USER_NAV = [
 
 const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models", "settings", "quality", "users"]);
 const SETTINGS_KEY = "g310_match_settings";
+const KAGGLE_COOLDOWN_MS = 180_000;
+
+function formatCooldown(seconds) {
+  const minutes = Math.floor(seconds / 60).toString().padStart(2, "0");
+  const remainder = (seconds % 60).toString().padStart(2, "0");
+  return `${minutes}:${remainder}`;
+}
+
+function WorkerMonitorCard({ workerStatus, triggering, onTrigger }) {
+  const [now, setNow] = useState(() => Date.now());
+  const triggeredAt = Date.parse(workerStatus?.triggered_at || "");
+  const cooldownUntil = triggeredAt + KAGGLE_COOLDOWN_MS;
+  const cooldownRemaining = Number.isFinite(triggeredAt)
+    ? Math.max(0, Math.ceil((cooldownUntil - now) / 1000))
+    : 0;
+
+  useEffect(() => {
+    setNow(Date.now());
+    if (!Number.isFinite(triggeredAt) || cooldownUntil <= Date.now()) return undefined;
+
+    const intervalId = window.setInterval(() => {
+      const currentTime = Date.now();
+      setNow(currentTime);
+      if (currentTime >= cooldownUntil) window.clearInterval(intervalId);
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [workerStatus?.triggered_at]);
+
+  return (
+    <section className="worker-monitor-card">
+      <div className="worker-monitor-heading">
+        <div>
+          <strong>AI Worker</strong>
+          <span className={`worker-state ${workerStatus?.online ? "worker-online" : triggering || workerStatus?.kaggle_state === "waiting_kaggle" ? "worker-starting" : ""}`}>
+            <i />
+            {workerStatus?.online ? "Online" : triggering ? "Đang kích hoạt" : workerStatus?.kaggle_state === "waiting_kaggle" ? "Đang khởi động" : "Offline"}
+          </span>
+        </div>
+        <Activity size={15} />
+      </div>
+      <div className="worker-monitor-detail">
+        {triggering ? "Đang gửi yêu cầu kích hoạt Kaggle..." : workerStatus?.kaggle_error || "Giám sát mỗi 12 giây"}
+      </div>
+      {cooldownRemaining > 0 && (
+        <div aria-label="Thời gian còn lại đến khi có thể kích hoạt Kaggle" className="worker-cooldown" role="timer">
+          Có thể kích hoạt lại sau <strong>{formatCooldown(cooldownRemaining)}</strong>
+        </div>
+      )}
+      <button
+        className="worker-trigger-button"
+        disabled={triggering || Boolean(workerStatus?.online) || cooldownRemaining > 0}
+        onClick={onTrigger}
+        type="button"
+      >
+        {triggering
+          ? "Đang kích hoạt Kaggle..."
+          : workerStatus?.online
+            ? "Worker đang Online"
+            : cooldownRemaining > 0
+              ? `Chờ kích hoạt lại · ${formatCooldown(cooldownRemaining)}`
+              : "Kích hoạt Kaggle"}
+      </button>
+    </section>
+  );
+}
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || "");
@@ -112,6 +177,7 @@ export default function App() {
   const [isDataPending, startDataTransition] = useTransition();
   const [dataError, setDataError] = useState("");
   const [workerStatus, setWorkerStatus] = useState(null);
+  const [kaggleTriggering, setKaggleTriggering] = useState(false);
 
   // Filters & active selections
   const [rangeKey, setRangeKey] = useState("30d");
@@ -165,6 +231,7 @@ export default function App() {
   const [videoModal, setVideoModal] = useState(null);
   const toastTimer = useRef(null);
   const loadRequestId = useRef(0);
+  const workerStatusRequestId = useRef(0);
 
   const notify = useCallback((msg, error = false, undo = null) => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
@@ -271,8 +338,11 @@ export default function App() {
     }
     let active = true;
     const poll = () => {
+      const requestId = ++workerStatusRequestId.current;
       getWorkerStatus()
-        .then((s) => { if (active) setWorkerStatus(s); })
+        .then((s) => {
+          if (active && requestId === workerStatusRequestId.current) setWorkerStatus(s);
+        })
         .catch(() => {});
     };
     poll();
@@ -483,44 +553,38 @@ export default function App() {
           </div>
 
           {isAdmin && (
-            <section className="worker-monitor-card">
-              <div className="worker-monitor-heading">
-                <div>
-                  <strong>AI Worker</strong>
-                  <span className={`worker-state ${workerStatus?.online ? "worker-online" : workerStatus?.kaggle_state === "waiting_kaggle" ? "worker-starting" : ""}`}>
-                    <i />
-                    {workerStatus?.online ? "Online" : workerStatus?.kaggle_state === "waiting_kaggle" ? "Đang khởi động" : "Offline"}
-                  </span>
-                </div>
-                <Activity size={15} />
-              </div>
-              <div className="worker-monitor-detail">
-                {workerStatus?.kaggle_error || "Giám sát mỗi 12 giây"}
-              </div>
-              <button
-                className="worker-trigger-button"
-                disabled={Boolean(workerStatus?.online)}
-                onClick={() =>
-                  setConfirmDlg({
-                    title: "Kích hoạt máy xử lý Kaggle?",
-                    body: "Khởi động Kaggle Worker để xử lý các đợt video đang chờ.",
-                    ok: "Kích hoạt Kaggle",
-                    onOk: async () => {
-                      setConfirmDlg(null);
-                      try {
-                        await triggerKaggle();
-                        notify("Đã gửi lệnh kích hoạt Kaggle.");
-                      } catch (err) {
-                        notify(err.message, true);
-                      }
-                    },
-                  })
-                }
-                type="button"
-              >
-                {workerStatus?.online ? "Worker đang Online" : "Kích hoạt Kaggle"}
-              </button>
-            </section>
+            <WorkerMonitorCard
+              onTrigger={() => {
+                setConfirmDlg({
+                  title: "Kích hoạt máy xử lý Kaggle?",
+                  body: "Khởi động Kaggle Worker để xử lý các đợt video đang chờ.",
+                  ok: "Kích hoạt Kaggle",
+                  onOk: async () => {
+                    setConfirmDlg(null);
+                    setKaggleTriggering(true);
+                    try {
+                      const result = await triggerKaggle();
+                      workerStatusRequestId.current += 1;
+                      setWorkerStatus((current) => ({
+                        ...(current || {}),
+                        online: false,
+                        kaggle_state: result.kaggle_state,
+                        triggered_at: result.triggered_at,
+                        kaggle_error: null,
+                      }));
+                      notify("Đã gửi lệnh kích hoạt Kaggle.");
+                    } catch (err) {
+                      workerStatusRequestId.current += 1;
+                      notify(err.message, true);
+                    } finally {
+                      setKaggleTriggering(false);
+                    }
+                  },
+                });
+              }}
+              triggering={kaggleTriggering}
+              workerStatus={workerStatus}
+            />
           )}
         </div>
 

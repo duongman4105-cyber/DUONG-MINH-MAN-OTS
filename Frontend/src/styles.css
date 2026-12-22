@@ -116,8 +116,11 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .worker-starting { color: #f0bf61; }
 .worker-starting i { background: #f0b747; }
 .worker-monitor-detail { margin-top: 7px; color: #8b99b2; font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.worker-cooldown { margin-top: 5px; color: #f0bf61; font-size: 11.5px; line-height: 1.4; }
+.worker-cooldown strong { font-variant-numeric: tabular-nums; }
 .worker-trigger-button { display: flex; width: 100%; min-height: 33px; align-items: center; justify-content: center; gap: 6px; margin-top: 9px; padding: 4px 8px; color: #e8f1ff; border: 1px solid rgba(255,255,255,.16); border-radius: 6px; background: rgba(255,255,255,.07); font-size: 12px; font-weight: 700; }
 .worker-trigger-button:hover:not(:disabled) { color: #fff; border-color: rgba(117,168,238,.55); background: rgba(40,116,232,.4); }
+.worker-trigger-button:disabled { cursor: not-allowed; opacity: .62; }
 
 .sidebar-footer { display: flex; align-items: center; gap: 9px; min-height: 54px; flex: 0 0 auto; margin-top: 6px; padding: 10px 4px 2px; border-top: 1px solid rgba(255,255,255,.14); }
 .avatar { display: grid; width: 36px; height: 36px; flex: 0 0 36px; place-items: center; color: #ffedc4; border-radius: 50%; border: 1px solid #d6ae5d; background: linear-gradient(145deg, #69303a, #3a2634); font-size: 14px; font-weight: 700; }
