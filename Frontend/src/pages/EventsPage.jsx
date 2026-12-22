@@ -114,7 +114,6 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
         <div>
           <span className="eyebrow">NHẬT KÝ CHI TIẾT</span>
           <h1>Nhật ký sự kiện</h1>
-          <span className="page-sub">Toàn bộ lượt phương tiện đi qua từng camera trong hệ thống.</span>
         </div>
         <button className="btn" disabled={exporting} onClick={handleExportCsv} type="button">
           <Download size={15} /> {isAdmin ? "Xuất dữ liệu đầy đủ (CSV)" : "Xuất tối đa 500 dòng (CSV)"}

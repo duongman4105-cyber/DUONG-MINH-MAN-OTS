@@ -596,7 +596,6 @@ export default function BatchesPage({
         <div>
           <span className="eyebrow">VẬN HÀNH XỬ LÝ VIDEO</span>
           <h1>Đợt video</h1>
-          <span className="page-sub">Chọn video, gán camera và thời điểm quay.</span>
         </div>
         <button className="btn pri" disabled={locked} onClick={() => (wizardOpen ? closeWizard() : setWizardOpen(true))} type="button">
           <Plus size={15} /> {wizardOpen ? "Đóng form tạo đợt" : "Tạo đợt mới"}

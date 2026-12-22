@@ -11,7 +11,6 @@ const RANGE_OPTIONS = [
 ];
 
 export default function UserHomePage({
-  user,
   tracks,
   overviewStats,
   reports,
@@ -32,9 +31,6 @@ export default function UserHomePage({
         <div>
           <span className="eyebrow">CỔNG TRA CỨU NGƯỜI DÙNG · TRANG RIÊNG</span>
           <h1>Tra cứu hành trình phương tiện</h1>
-          <span className="page-sub">
-            Xin chào <b>{user.full_name || user.username}</b>.
-          </span>
         </div>
         <div className="heading-actions">
           <div aria-label="Khoảng thời gian" className="seg-group" role="group">

@@ -20,9 +20,6 @@ export default function MyReportsPage({ reports, onOpenJourneyByReport, isAdmin,
         <div>
           <span className="eyebrow">{isAdmin ? "QUẢN TRỊ" : "CỔNG NGƯỜI DÙNG"}</span>
           <h1>{isAdmin ? "Báo cáo ghép sai" : "Báo cáo của tôi"}</h1>
-          <span className="page-sub">{isAdmin
-            ? "Xem hành trình và xử lý ghép sai trước khi đánh dấu đã sửa. Đổi trạng thái không tự ghép lại xe."
-            : "Những lần bạn báo một xe bị ghép sai trong quá trình tra cứu."}</span>
         </div>
         <div className="seg-group">
           {TABS.map(([k, label]) => (
@@ -40,6 +37,9 @@ export default function MyReportsPage({ reports, onOpenJourneyByReport, isAdmin,
 
       {error ? <ErrorState message={error} onRetry={onRetry} /> : visible.length ? (
         <div style={{ display: "grid", gap: 12 }}>
+          {isAdmin && (
+            <span className="muted-hint">Hãy kiểm tra hành trình trước khi chọn “Đã sửa”. Đổi trạng thái báo cáo không tự ghép lại xe.</span>
+          )}
           {visible.map((r) => (
             <article
               className="card"

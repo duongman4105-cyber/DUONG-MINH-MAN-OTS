@@ -88,7 +88,6 @@ export default function VideosPage({ batches, initialBatchId, isAdmin, onNotify 
         <div>
           <span className="eyebrow">PHÁT ĐỒNG BỘ ĐA CAMERA</span>
           <h1>Xem video</h1>
-          <span className="page-sub">Chọn tối đa 4 camera chạy cùng giờ thực tế theo đợt quay.</span>
         </div>
         <div className="heading-actions">
           <select

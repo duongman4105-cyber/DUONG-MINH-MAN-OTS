@@ -111,7 +111,6 @@ export default function SearchPage({
         <div>
           <span className="eyebrow">TRA CỨU ĐA CAMERA</span>
           <h1>Tìm xe</h1>
-          <span className="page-sub">Chọn điều kiện bên trái, kết quả tự động cập nhật ngay.</span>
         </div>
       </div>
 

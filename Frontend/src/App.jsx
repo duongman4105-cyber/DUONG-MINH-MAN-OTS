@@ -649,7 +649,6 @@ export default function App() {
               rangeKey={rangeKey}
               reports={reports}
               tracks={tracks}
-              user={user}
             />
           )}
 

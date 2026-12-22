@@ -49,7 +49,6 @@ export function ModelsPage() {
         <div>
           <span className="eyebrow">CẤU HÌNH NHẬN DIỆN</span>
           <h1>Mô hình nhận diện</h1>
-          <span className="page-sub">Mô hình YOLO dùng để phát hiện xe và vùng biển số trong video.</span>
         </div>
       </div>
 
@@ -127,7 +126,6 @@ export function SettingsPage({ matchSettings, onSaveMatchSettings, onNotify }) {
         <div>
           <span className="eyebrow">THAM SỐ GHÉP ĐA CAMERA</span>
           <h1>Cài đặt xử lý</h1>
-          <span className="page-sub">Tinh chỉnh thông số gửi sang API /api/v1/batches/&#123;id&#125;/match khi chạy ghép.</span>
         </div>
       </div>
 
@@ -206,13 +204,12 @@ export function QualityPage() {
         <div>
           <span className="eyebrow">BENCHMARK · BỘ THỬ 26/11/2026</span>
           <h1>Kết quả Benchmark thực nghiệm</h1>
-          <span className="page-sub">3 camera · 18 xe gắn nhãn tay · G3.10 Traffic v2.</span>
         </div>
       </div>
 
       <div className="quality-snapshot-note">
         <span className="quality-snapshot-dot" />
-        Số liệu benchmark cố định, không phải chỉ số realtime.
+        Kết quả thử nghiệm trên bộ dữ liệu G3.10 Traffic v2 gồm 18 xe được gắn nhãn thủ công từ 3 camera.
       </div>
 
       <section className="quality-kpi-grid">

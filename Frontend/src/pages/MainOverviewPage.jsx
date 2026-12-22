@@ -104,9 +104,6 @@ export default function MainOverviewPage({
         <div>
           <span className="eyebrow">{formatTodayBanner()} · QUẢN TRỊ VIÊN</span>
           <h1>{vietnamShiftTitle(now)} · Tổng quan hệ thống</h1>
-          <span className="page-sub">
-            Theo dõi hoạt động camera, tiến độ đợt video và truy vết phương tiện đa camera.
-          </span>
         </div>
         <div className="heading-actions">
           <div aria-label="Khoảng thời gian" className="seg-group" role="group">

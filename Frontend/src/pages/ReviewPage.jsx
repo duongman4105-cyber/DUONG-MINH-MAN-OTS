@@ -197,7 +197,6 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
         <div>
           <span className="eyebrow">KIỂM TRA CẶP NGHI VẤN</span>
           <h1>Duyệt ghép</h1>
-          <span className="page-sub">Hệ thống chưa chắc hai ảnh là cùng một xe. Phím tắt: S = Cùng xe, D = Khác xe.</span>
         </div>
         <div className="heading-actions">
           <select

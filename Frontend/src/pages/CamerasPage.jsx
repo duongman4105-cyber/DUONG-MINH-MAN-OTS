@@ -230,7 +230,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         if (active) {
           setSampleJobs([]);
           setSampleVideoId("");
-          setSampleBatchError(error.message || "Không tải được video của batch.");
+          setSampleBatchError(error.message || "Không tải được video của đợt này.");
         }
       })
       .finally(() => {
@@ -316,7 +316,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
     try {
       await onRefreshGlobal();
     } catch (error) {
-      setSampleBatchError(error.message || "Không thể tải lại danh sách batch.");
+      setSampleBatchError(error.message || "Không thể tải lại danh sách đợt video.");
     } finally {
       setRefreshingBatches(false);
     }
@@ -523,7 +523,6 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         <div>
           <span className="eyebrow">CẤU HÌNH HẠ TẦNG</span>
           <h1>Camera và đường đi</h1>
-          <span className="page-sub">Khai báo camera, hướng nhìn, vùng theo dõi (ROI) và đường đi giữa các camera.</span>
         </div>
         <button className="btn pri" onClick={() => setShowAdd((v) => !v)} type="button">
           <Plus size={15} /> {showAdd ? "Đóng form" : "+ Thêm camera"}
@@ -533,26 +532,26 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
       <section className="card camera-batch-panel">
         <div>
           <span className="eyebrow">PHẠM VI CẤU HÌNH</span>
-          <h2>Chọn batch / đợt video</h2>
-          <p>Danh sách camera bên dưới sẽ lọc theo camera có video trong batch. ROI vẫn được lưu theo camera.</p>
+          <h2>Lọc camera theo đợt video</h2>
+          <p>Khi đổi đợt video, mỗi camera vẫn giữ nguyên vùng theo dõi (ROI).</p>
         </div>
         <div className="camera-batch-source">
           <label style={{ flex: "1 1 320px" }}>
-            <span className="lbl">Batch đang xem</span>
+            <span className="lbl">Đợt đang xem</span>
             <select className="in" disabled={!batches.length} onChange={(e) => setSampleBatchId(e.target.value)} value={sampleBatchId}>
-              <option value="">Tất cả camera (không lọc batch)</option>
+              <option value="">Tất cả camera</option>
               {batches.map((batch) => {
                 const batchId = batch.batch_id;
                 const shortId = String(batchId || "").slice(0, 8);
-                return <option key={batchId} value={batchId}>{batch.name || "Batch"} · {shortId}</option>;
+                return <option key={batchId} value={batchId}>{batch.name || "Đợt video"} · {shortId}</option>;
               })}
             </select>
           </label>
           <button className="btn btn-sm" disabled={refreshingBatches} onClick={handleRefreshBatches} type="button">
-            <RefreshCw className={refreshingBatches ? "spin" : ""} size={13} /> {refreshingBatches ? "Đang tải…" : "Tải lại danh sách batch"}
+            <RefreshCw className={refreshingBatches ? "spin" : ""} size={13} /> {refreshingBatches ? "Đang tải…" : "Tải lại danh sách đợt video"}
           </button>
           <span className="cam-cfg-chip ok">
-            {sampleJobsLoading ? "Đang tải camera…" : sampleBatchId ? `${visibleCameras.length} camera trong batch` : `${visibleCameras.length} camera`}
+            {sampleJobsLoading ? "Đang tải camera…" : sampleBatchId ? `${visibleCameras.length} camera trong đợt` : `${visibleCameras.length} camera`}
           </span>
         </div>
         {sampleBatchError && <div className="inline-error"><AlertCircle size={15} /><span>{sampleBatchError}</span></div>}
@@ -569,24 +568,24 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
 
       <section className="card" style={{ padding: 18, display: "grid", gap: 14 }}>
         <h2 style={{ margin: 0, fontSize: 18 }}>
-          Danh sách Camera ({visibleCameras.length}{sampleBatchId && !sampleJobsLoading ? " trong batch" : ""})
+          Danh sách Camera ({visibleCameras.length}{sampleBatchId && !sampleJobsLoading ? " trong đợt" : ""})
         </h2>
         {sampleJobsLoading ? (
           <div style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 72, color: "#5b6672" }}>
-            <LoaderCircle className="spin" size={18} /> Đang tải danh sách camera trong batch…
+            <LoaderCircle className="spin" size={18} /> Đang tải danh sách camera trong đợt…
           </div>
         ) : sampleBatchError ? (
           <EmptyState
             description="Hãy tải lại danh sách hoặc chọn 'Tất cả camera' để tiếp tục cấu hình."
             icon={AlertCircle}
-            title="Không tải được camera của batch"
+            title="Không tải được danh sách camera của đợt này"
             action={<button className="btn btn-sm" onClick={() => setSampleBatchId("")} type="button">Hiện tất cả camera</button>}
           />
         ) : sampleBatchId && !visibleCameras.length ? (
           <EmptyState
-            description="Batch này chưa có video thuộc camera đã đăng ký. Chọn batch khác hoặc xem toàn bộ camera."
+            description="Đợt này chưa có video từ camera đã đăng ký. Hãy chọn đợt khác hoặc xem tất cả camera."
             icon={Camera}
-            title="Không có camera trong batch"
+            title="Không có camera trong đợt"
             action={<button className="btn btn-sm" onClick={() => setSampleBatchId("")} type="button">Hiện tất cả camera</button>}
           />
         ) : visibleCameras.length ? (
@@ -699,8 +698,8 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         ) : (
           <EmptyState
             description={sampleJobs.length
-              ? "Chọn một video mẫu thuộc batch để tải khung hình đầu và cấu hình ROI."
-              : "Chọn batch có video đã tải lên để lấy khung hình đầu và cấu hình ROI."}
+              ? "Chọn video mẫu để vẽ vùng theo dõi trên khung hình đầu tiên."
+              : "Chọn một đợt đã có video để thiết lập vùng theo dõi."}
             icon={Upload}
             title="Chưa có khung hình mẫu"
           />
@@ -745,7 +744,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
       <section className="card" style={{ padding: 18, display: "grid", gap: 14 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
           <h2 style={{ margin: 0, fontSize: 18 }}>Đường đi giữa các camera (Topology)</h2>
-          <span className="muted-hint">Cho phép Sớm nhất âm (VD: -3) khi hai camera nhìn chung một đoạn đường.</span>
+          <span className="muted-hint">Nếu hai camera cùng ghi hình một đoạn đường, bạn có thể nhập số âm ở ô “Sớm nhất”.</span>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input className="in" onChange={(e) => setSiteId(e.target.value)} style={{ width: 150 }} value={siteId} />
             <button className="btn btn-sm" disabled={cameras.length < 2} onClick={handleAddRoute} type="button">
