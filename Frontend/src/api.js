@@ -129,7 +129,11 @@ export const updateUser = (userId, payload) =>
 export const deleteUser = (userId) =>
   request(`/api/v1/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
 
-export const listAuditLogs = (limit = 100) => request(`/api/v1/audit-logs?limit=${limit}`);
+export function listAuditLogs(limit = 100, { action, offset = 0, signal } = {}) {
+  const params = new URLSearchParams({ limit, offset });
+  if (action) params.set("action", action);
+  return request("/api/v1/audit-logs?" + params, { signal });
+}
 
 // === Cameras & Topologies ===
 export const listCameras = (token) => request("/api/v1/cameras", { token });
@@ -210,7 +214,12 @@ async function withDetails(batchId, response) {
 }
 
 export const listMatchRuns = async (batchId) => withDetails(batchId, await readRuns(batchId));
-export const listCandidates = async (batchId, status) => withDetails(batchId, await readCandidates(batchId, status));
+export async function listCandidates(batchId, status, { reuseDetails = false } = {}) {
+  const response = await readCandidates(batchId, status);
+  // Saving or undoing a decision changes status only. Re-reading the same
+  // sightings would also append a SEARCH_EVENTS record after the decision.
+  return reuseDetails ? response : withDetails(batchId, response);
+}
 
 export const runBatchMatch = (batchId, payload = {}) =>
   request(`/api/v1/batches/${encodeURIComponent(batchId)}/match`, {

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { AlertCircle, Car, LoaderCircle, RefreshCw, ShieldAlert, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AlertCircle, Car, LoaderCircle, RefreshCw, ShieldAlert, X, ZoomIn, ZoomOut } from "lucide-react";
 import { getAuthenticatedBlobUrl, resolveApiUrl } from "../api.js";
 import { labelStatus } from "../lib/labels.js";
 
@@ -128,7 +128,50 @@ export function Modal({ title, onClose, wide = false, children }) {
   );
 }
 
-export function AuthImage({ path, alt = "Ảnh phương tiện", className = "event-thumb", download }) {
+function ZoomPhoto({ src, alt, download }) {
+  const [scale, setScale] = useState(1);
+  const viewport = useRef(null);
+  const drag = useRef(null);
+
+  useLayoutEffect(() => {
+    const box = viewport.current;
+    box.scrollLeft = (box.scrollWidth - box.clientWidth) / 2;
+    box.scrollTop = (box.scrollHeight - box.clientHeight) / 2;
+  }, [scale]);
+
+  function startPan(e) {
+    if (scale === 1 || e.pointerType !== "mouse" || e.button !== 0) return;
+    const box = e.currentTarget;
+    box.setPointerCapture(e.pointerId);
+    drag.current = { x: e.clientX + box.scrollLeft, y: e.clientY + box.scrollTop };
+  }
+
+  return (
+    <div className="zoom-photo" role="group" aria-label={alt}>
+      <div className="photo-viewport" ref={viewport} tabIndex={scale > 1 ? 0 : -1}
+        onPointerDown={startPan} onLostPointerCapture={() => { drag.current = null; }}
+        onPointerMove={(e) => {
+          if (!drag.current) return;
+          e.currentTarget.scrollLeft = drag.current.x - e.clientX;
+          e.currentTarget.scrollTop = drag.current.y - e.clientY;
+        }}>
+        <img alt={alt} src={src} draggable={false} style={{ width: scale * 100 + "%", height: scale * 100 + "%" }} />
+      </div>
+      <div className="feature-toolbar">
+        <button type="button" className="btn btn-sm" disabled={scale === 4} onClick={() => setScale(scale + 0.5)}>
+          <ZoomIn size={16} /> Phóng to
+        </button>
+        <button type="button" className="btn btn-sm" aria-label="Thu nhỏ" title="Thu nhỏ"
+          disabled={scale === 1} onClick={() => setScale(scale - 0.5)}><ZoomOut size={16} /></button>
+        <button type="button" className="btn btn-sm" title="Vừa khung" aria-label="Vừa khung"
+          disabled={scale === 1} onClick={() => setScale(1)}>{scale * 100}%</button>
+        {download && <a className="btn btn-sm" href={src} download={download}>Tải ảnh</a>}
+      </div>
+    </div>
+  );
+}
+
+export function AuthImage({ path, alt = "Ảnh phương tiện", className = "event-thumb", download, zoomable = false }) {
   const [src, setSrc] = useState("");
   const [failed, setFailed] = useState(false);
 
@@ -165,18 +208,12 @@ export function AuthImage({ path, alt = "Ảnh phương tiện", className = "ev
   if (failed || !src) {
     return (
       <span className={`${className} event-thumb-placeholder`} aria-label={alt}>
-        {download ? (failed ? "Không thể tải ảnh." : "Đang tải ảnh…") : <Car size={16} />}
+        {download || zoomable ? (failed ? "Không thể tải ảnh." : "Đang tải ảnh…") : <Car size={16} />}
       </span>
     );
   }
-  const image = <img alt={alt} className={className} src={src} />;
-  if (download) return (
-    <>
-      {image}
-      <a className="btn btn-sm" href={src} download={download}>Tải ảnh</a>
-    </>
-  );
-  return image;
+  if (download || zoomable) return <ZoomPhoto key={src} src={src} alt={alt} download={download} />;
+  return <img alt={alt} className={className} src={src} />;
 }
 
 export function VideoModal({ videoId, startAt = 0, sourceUrl, error, isAdmin, onRetry, onClose }) {

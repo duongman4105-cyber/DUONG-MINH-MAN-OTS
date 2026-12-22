@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, Trash2, Upload, UserPlus } from "lucide-react";
+import AuditHistory from "../components/AuditHistory.jsx";
+import { Trash2, Upload, UserPlus } from "lucide-react";
 import { createUser, deleteUser, listAuditLogs, listUsers, updateUser } from "../api.js";
 import { EmptyState, ErrorState, LoadingSkeleton, StatusBadge } from "../components/SharedUI.jsx";
-import { formatCount, formatDate } from "../lib/format.js";
+import { formatCount } from "../lib/format.js";
 
 export function ModelsPage() {
   const [models] = useState([
@@ -263,7 +264,6 @@ export function QualityPage() {
 export function UsersPage({ currentUser, onAskConfirm, onNotify }) {
   const [tab, setTab] = useState("users");
   const [users, setUsers] = useState([]);
-  const [logs, setLogs] = useState([]);
   const [totalLogs, setTotalLogs] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -273,9 +273,8 @@ export function UsersPage({ currentUser, onAskConfirm, onNotify }) {
     setLoading(true);
     setError("");
     try {
-      const [uRes, lRes] = await Promise.all([listUsers(), listAuditLogs(100)]);
+      const [uRes, lRes] = await Promise.all([listUsers(), listAuditLogs(1)]);
       setUsers(uRes.data || []);
-      setLogs(lRes.data || []);
       setTotalLogs(lRes.total || 0);
     } catch (err) {
       setError(err.message);
@@ -429,32 +428,7 @@ export function UsersPage({ currentUser, onAskConfirm, onNotify }) {
           </form>
         </div>
       ) : (
-        <section className="card table-scroll">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px" }}>
-            <strong>{formatCount(totalLogs)} thao tác được ghi nhận</strong>
-            <button className="btn btn-sm" onClick={loadAll} type="button"><RefreshCw size={13} /> Tải lại</button>
-          </div>
-          {logs.length ? (
-            <table className="data-table">
-              <thead>
-                <tr><th>Thời gian</th><th>Người dùng</th><th>Hành động</th><th>Đối tượng</th><th>IP</th></tr>
-              </thead>
-              <tbody>
-                {logs.map((l) => (
-                  <tr key={l.id}>
-                    <td>{formatDate(l.created_at)}</td>
-                    <td>{l.username || "—"}</td>
-                    <td><strong>{l.action}</strong></td>
-                    <td>{[l.target_type, l.target_id].filter(Boolean).join(" · ") || "—"}</td>
-                    <td>{l.ip_address || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <EmptyState description="Mọi thao tác đăng nhập, tải video, duyệt ghép sẽ ghi lại tại đây." title="Chưa có lịch sử" />
-          )}
-        </section>
+        <AuditHistory onTotal={setTotalLogs} />
       )}
     </div>
   );

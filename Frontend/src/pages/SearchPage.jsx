@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { searchJourneys } from "../api.js";
-import { Search } from "lucide-react";
+import PhotoViewer from "../components/PhotoViewer.jsx";
+import { Search, ZoomIn } from "lucide-react";
 import { AuthImage, EmptyState, ErrorState, LoadingSkeleton } from "../components/SharedUI.jsx";
 import { formatCount, formatTimeOnly, getRangeBounds, toIsoVnOffset } from "../lib/format.js";
 import { COLOR_HEX, VEHICLE_COLORS, labelColor, labelConfidence, labelVehicleType, labelView } from "../lib/labels.js";
@@ -29,6 +30,7 @@ export default function SearchPage({
   initialPlate,
   onOpenJourney,
 }) {
+  const [gallery, setGallery] = useState(null);
   const [plate, setPlate] = useState(initialPlate || "");
   const [vType, setVType] = useState("");
   const [color, setColor] = useState("");
@@ -114,6 +116,11 @@ export default function SearchPage({
         </div>
       </div>
 
+      {gallery && (
+        <PhotoViewer events={gallery.track.events} current={gallery.current}
+          onSelect={(current) => setGallery({ ...gallery, current })}
+          onClose={() => setGallery(null)} onJourney={() => onOpenJourney(gallery.track)} />
+      )}
       <div className="search-layout">
         <aside className="card filter-sidebar">
           <div className="filter-block">
@@ -289,14 +296,20 @@ export default function SearchPage({
                 <tbody>
                   {filtered.map((tr) => {
                     const conf = labelConfidence(tr.score, isAdmin);
+                    const photos = tr.events.filter((ev) => ev.image_path);
                     return (
                       <tr key={tr.key}>
                         <td>
                           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                            {tr.events.slice(0, 2).map((ev) => (
-                              <AuthImage className="mini-crop" key={ev.event_id} path={ev.image_path} />
+                            {photos.slice(0, 2).map((ev) => (
+                              <button className="event-image-button" key={ev.event_id} type="button"
+                                aria-label={"Phóng to ảnh xe tại " + ev.cam_id} onClick={() => setGallery({ track: tr, current: ev })}>
+                                <AuthImage className="mini-crop" path={ev.image_path} />
+                                <ZoomIn className="zoom-badge" aria-hidden="true" />
+                              </button>
                             ))}
-                            {tr.camera_count > 2 && <span className="more-chip">+{tr.camera_count - 2}</span>}
+                            {!photos.length && <AuthImage className="mini-crop" />}
+                            {photos.length > 2 && <span className="more-chip">+{photos.length - 2}</span>}
                           </div>
                         </td>
                         <td>

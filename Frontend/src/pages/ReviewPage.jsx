@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Download, RotateCcw, Sparkles, Video } from "lucide-react";
+import { CheckCircle2, Download, RotateCcw, Sparkles, Video, ZoomIn } from "lucide-react";
 import {
   decideCandidateById,
   deleteMatchDecision,
@@ -32,7 +32,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
     if (!batchId && batches[0]?.batch_id) setBatchId(batches[0].batch_id);
   }, [batches, batchId]);
 
-  const loadBatchReview = useCallback(async () => {
+  const loadBatchReview = useCallback(async ({ reuseDetails = false } = {}) => {
     const id = ++requestId.current;
     if (!batchId) {
       setLoading(false);
@@ -49,7 +49,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
     setDecisions([]);
     try {
       const [candRes, batchRes, decisionRes] = await Promise.all([
-        listCandidates(batchId, "all"),
+        listCandidates(batchId, "all", { reuseDetails }),
         getBatchDetails(batchId),
         listMatchDecisions(batchId),
       ]);
@@ -57,7 +57,9 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
       setCandidates(candRes.data || []);
       setDecisions(decisionRes.data || []);
       setJobs(batchRes.jobs || []);
-      setEventsMap(new Map(Object.entries(candRes.tracklets || {})));
+      if (!reuseDetails || candRes.tracklets) {
+        setEventsMap(new Map(Object.entries(candRes.tracklets || {})));
+      }
     } catch (err) {
       if (requestId.current === id) setError(err.message);
     } finally {
@@ -122,9 +124,9 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
       });
       onNotify("Đã lưu quyết định vào hàng chờ. Bấm 'Áp dụng & ghép lại' khi duyệt xong.", false, async () => {
         await deleteMatchDecision(batchId, cand.tracklet_a, cand.tracklet_b);
-        if (visibleBatch.current === batchId) loadBatchReview();
+        if (visibleBatch.current === batchId) loadBatchReview({ reuseDetails: true });
       });
-      await loadBatchReview();
+      await loadBatchReview({ reuseDetails: true });
     } catch (err) {
       onNotify(err.message, true);
     } finally {
@@ -152,7 +154,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
     try {
       await deleteMatchDecision(batchId, cand.tracklet_a, cand.tracklet_b);
       onNotify("Đã xóa quyết định đã lưu cho cặp này.");
-      await loadBatchReview();
+      await loadBatchReview({ reuseDetails: true });
     } catch (err) {
       onNotify(err.message, true);
     } finally {
@@ -192,7 +194,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
   }, [current, saveDraft]);
 
   return (
-    <div className="page-stack">
+    <div className="page-stack review-page">
       <div className="page-heading">
         <div>
           <span className="eyebrow">KIỂM TRA CẶP NGHI VẤN</span>
@@ -233,7 +235,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
 
       <div className="review-layout">
         <aside className="card" style={{ padding: 14, display: "grid", gap: 10, alignContent: "start" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div className="review-row">
             <strong style={{ fontSize: 15 }}>Hàng chờ ({filtered.length}) · Đã duyệt {decisions.length}</strong>
             <select className="in" onChange={(e) => setStatusFilter(e.target.value)} style={{ minHeight: 34 }} value={statusFilter}>
               <option value="pending">Chờ duyệt</option>
@@ -247,7 +249,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
           {loading ? (
             <LoadingSkeleton rows={4} />
           ) : filtered.length ? (
-            <div style={{ display: "grid", gap: 8, maxHeight: 540, overflowY: "auto" }}>
+            <div className="review-queue">
               {filtered.map((c) => (
                 <button
                   className={`queue-card ${c.id === selectedId ? "on" : ""}`}
@@ -255,7 +257,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
                   onClick={() => setSelectedId(c.id)}
                   type="button"
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}>
+                  <div className="review-row">
                     <strong>{c.camera_a || "CAM A"} ↔ {c.camera_b || "CAM B"}</strong>
                     <StatusBadge status={c.status} />
                   </div>
@@ -270,7 +272,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
           )}
         </aside>
 
-        <section className="card" style={{ padding: 18, display: "grid", gap: 16 }}>
+        <section className="card review-comparison">
           {current ? (
             <>
               <div className="review-pair-nav">
@@ -297,8 +299,8 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
                   { side: "Xe A", cam: current.camera_a || evA?.cam_id, tracklet: current.tracklet_a, crop: current.crop_a || evA?.image_path, ev: evA, job: jobA },
                   { side: "Xe B", cam: current.camera_b || evB?.cam_id, tracklet: current.tracklet_b, crop: current.crop_b || evB?.image_path, ev: evB, job: jobB },
                 ].map((item) => (
-                  <article className="card" key={item.side} style={{ padding: 14, display: "grid", gap: 10 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <article className="card review-vehicle" key={item.side}>
+                    <div className="review-row">
                       <strong>{item.side} · {item.cam || "Camera"}</strong>
                       <span className="plate-chip">{item.ev?.plate_text || "Chưa đọc biển"}</span>
                     </div>
@@ -309,10 +311,11 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
                       type="button"
                     >
                       <AuthImage className="review-large-crop" path={item.crop} />
+                      {item.crop && <ZoomIn className="zoom-badge" aria-hidden="true" />}
                     </button>
                     <div style={{ fontSize: 13.5, color: "#5b6672", display: "grid", gap: 2 }}>
                       <span>Loại: <b>{labelVehicleType(item.ev?.vehicle_type)}</b> · Màu: <b>{labelColor(item.ev?.color)}</b></span>
-                      <span>Tracklet: {item.tracklet}</span>
+                      <span>Tracklet: <span className="review-tracklet">{item.tracklet}</span></span>
                     </div>
                     <button
                       className="btn btn-sm"
@@ -323,13 +326,13 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
                       }}
                       type="button"
                     >
-                      <Video size={13} /> Xem video {item.cam}
+                      <Video size={13} /> <span>Xem video <span className="review-camera-name">{item.cam}</span></span>
                     </button>
                   </article>
                 ))}
               </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, paddingTop: 10, borderTop: "1px solid #eef1f4" }}>
+              <div className="review-decisions">
                 <button className="btn pri" disabled={saving} onClick={() => saveDraft(current, "same")} type="button">
                   Cùng một xe (S)
                 </button>
@@ -360,7 +363,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
             ].map((item) => (
               <div key={item.label}>
                 <strong>{item.label} · {item.camera || "Camera"}</strong>
-                <AuthImage alt={`Ảnh phóng to ${item.label}`} className="review-lightbox-crop" path={item.crop} />
+                <AuthImage zoomable alt={`Ảnh phóng to ${item.label}`} className="review-lightbox-crop" path={item.crop} />
               </div>
             ))}
           </div>

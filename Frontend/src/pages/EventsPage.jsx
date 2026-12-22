@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Search } from "lucide-react";
+import { Download, Search, ZoomIn } from "lucide-react";
 import { searchEventsApi } from "../api.js";
 import { AuthImage, EmptyState, ErrorState, LoadingSkeleton } from "../components/SharedUI.jsx";
 import PhotoViewer from "../components/PhotoViewer.jsx";
@@ -183,7 +183,10 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
             <div className="photo-grid">
               {rows.map((ev) => (
                 <button className="photo-tile" type="button" key={ev.event_id} onClick={() => setLightboxEvent(ev)}>
-                  <AuthImage className="photo-crop" path={ev.image_path} />
+                  <span className="photo-preview">
+                    <AuthImage className="photo-crop" path={ev.image_path} />
+                    {ev.image_path && <ZoomIn className="zoom-badge" aria-hidden="true" />}
+                  </span>
                   <strong>{ev.plate_text || "Chưa đọc biển"} · {ev.cam_id}</strong>
                   <span>{formatDateTimeSeconds(ev.timestamp)}</span>
                   <span>{labelVehicleType(ev.vehicle_type)} · {labelColor(ev.color)}</span>
@@ -218,6 +221,7 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
                             type="button"
                           >
                             <AuthImage className="mini-crop" path={ev.image_path} />
+                            <ZoomIn className="zoom-badge" aria-hidden="true" />
                           </button>
                         ) : <AuthImage className="mini-crop" path={ev.image_path} />}
                       </td>
