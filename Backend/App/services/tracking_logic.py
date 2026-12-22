@@ -58,6 +58,8 @@ HYBRID_033 = {
     "ambiguous_margin": 0.4,
 }
 MUTUAL_033 = {"enabled": True, "floor": -0.5, "margin": 0.5}
+PERSON_MODEL = "clipreid_person_vitb16"
+PERSON_WEIGHT = 2.0
 
 
 def build_matching_config(
@@ -83,6 +85,19 @@ def build_matching_config(
     if mutual_enabled is not None:
         mutual["enabled"] = mutual_enabled
 
+    # Engine 0.3.5: Re-ID người + luật gộp nhóm. Tự động theo đợt: có vector người → bật, trọng số 2, "max";
+    # đợt cũ chỉ có FastReID → tắt, "mean" (ghép lại ra y như lúc chạy bằng 0.3.3).
+    has_person = PERSON_MODEL in (declared_models or [])
+    person_enabled = options.get("person_enabled")
+    if person_enabled is None:
+        person_enabled = has_person
+    hybrid["person"] = {
+        "enabled": bool(person_enabled),
+        "model": PERSON_MODEL,
+        "weight": float(options.get("person_weight") or PERSON_WEIGHT),
+    }
+    group_rule = options.get("group_rule") or ("max" if has_person else "mean")
+
     config = {
         "thr_auto": MATCH_THR_AUTO,
         "thr_candidate": MATCH_THR_CANDIDATE,
@@ -91,6 +106,7 @@ def build_matching_config(
         "reid_model": reid_model,
         "hybrid": hybrid,
         "mutual": mutual,
+        "group_rule": group_rule,
         "plate": {
             "enabled": options.get("plate_enabled", False),
         },

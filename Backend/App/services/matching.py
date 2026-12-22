@@ -13,8 +13,12 @@ Thuật toán (giống bản đã đo trên CityFlow, IDF1 45–50):
       Cosine gốc của model đó quy về thang chung s' = (s − thr_candidate) / (thr_auto − thr_candidate)
       (1 = ngưỡng tự ghép, 0 = ngưỡng ứng viên của model), rồi ghép với thr_auto 1, thr_candidate 0,
       ambiguous_margin = `hybrid.ambiguous_margin`. `score` / `min_score` khi đó là điểm trên thang chung.
- 3. Ghép tham lam từ cặp điểm cao xuống: gộp 2 nhóm nếu trung bình cosine mọi cặp chéo ≥ `thr_auto`,
-    mọi cặp chéo đều hợp lệ, và nhóm mới không có 2 tracklet cùng camera.
+ 3. Ghép tham lam từ cặp điểm cao xuống: gộp 2 nhóm nếu điểm giữa 2 nhóm ≥ `thr_auto`, mọi cặp chéo đều hợp lệ,
+    và nhóm mới không có 2 tracklet cùng camera. Điểm giữa 2 nhóm theo `group_rule`: 'mean' = trung bình mọi cặp chéo
+    (như ≤ 0.3.3), 'max' = cặp chéo cao nhất (0.3.4, phương án B: cặp camera trước↔sau điểm thấp không kéo cả nhóm xuống).
+ 3b. Re-ID người (0.3.4, `hybrid.person`): ở chế độ hybrid, cosine của model xe được trộn với cosine của vector Re-ID người
+    (CLIP-ReID): z(xe) + weight × z(người), z chuẩn hóa trên các cặp khác camera, rồi đưa về đúng phân bố cosine gốc
+    của model xe (giữ thứ tự) để các ngưỡng cũ vẫn dùng được. Tracklet thiếu vector người: chỉ dùng điểm xe.
  4. Cặp có điểm trong [`thr_candidate`, `thr_auto`), hoặc vượt ngưỡng nhưng thua sát nút một cặp khác,
     → đưa vào danh sách ứng viên.
  5. Quyết định của người kiểm tra (file decisions) được áp trước: "same" = bắt buộc ghép, "different" = cấm ghép.
@@ -46,8 +50,10 @@ DEFAULTS = {
     'hybrid': {'same_view': {'model': 'fastreid_sbs_r50ibn_veri', 'thr_auto': 0.55, 'thr_candidate': 0.40},
                'cross_view': {'model': 'siglip2_base_p16_224', 'thr_auto': 0.90, 'thr_candidate': 0.81},
                'unknown_view': 'same_view',     # camera chưa rõ hướng nhìn → chấm như cùng hướng (FastReID)
-               'ambiguous_margin': 0.4},        # trên thang chung
+               'ambiguous_margin': 0.4,         # trên thang chung
+               'person': {'enabled': False, 'model': 'clipreid_person_vitb16', 'weight': 2.0}},   # mục 3b
     'mutual': {'enabled': False, 'floor': -0.5, 'margin': 0.5},   # luật "chọn nhau" (mục 6 ở đầu file)
+    'group_rule': 'mean',        # mean | max – điểm giữa 2 nhóm khi gộp (mục 3)
     'plate': {'enabled': False, 'min_conf': 0.80, 'max_diff': 1, 'bonus': 0.30},
     'color': {'enabled': False, 'min_conf': 0.70,
               'groups': [['white', 'silver', 'gray'], ['black'], ['red', 'orange', 'brown'], ['yellow'],
@@ -109,6 +115,38 @@ def check_hybrid_models(TL, models):
         ex = ', '.join(f'{tid} thiếu {m}' for tid, m in miss[:5])
         raise ValueError(f'Chế độ Kết hợp cần vector {" và ".join(models)}: {len(miss)} chỗ thiếu ({ex}'
                          f'{", …" if len(miss) > 5 else ""}). Chạy lại video với Re-ID Kết hợp, hoặc ghép bằng 1 model.')
+
+
+def fuse_person(S, P, has, has_p, cams, weight):
+    """Mục 3b. S: cosine model xe, P: cosine Re-ID người (N×N). has: tracklet có vector xe; has_p: có vector người.
+    Trả về ma trận cùng phân bố với S trên các cặp has×has nhưng thứ tự theo z(xe) + weight·z(người)."""
+    S = np.array(S, dtype=np.float64)
+    idx = np.where(has)[0]
+    if len(idx) < 3:
+        return S
+    cams = np.asarray(cams)
+    m = (cams[:, None] != cams[None, :]) & has[:, None] & has[None, :]
+    if not m.any():
+        return S
+    zs = (S - S[m].mean()) / (S[m].std() + 1e-12)
+    both = m & has_p[:, None] & has_p[None, :]
+    zp = np.zeros_like(S)
+    if both.any():
+        zp = (np.asarray(P, np.float64) - P[both].mean()) / (P[both].std() + 1e-12)
+        zp[~(has_p[:, None] & has_p[None, :])] = 0.0
+    F = zs + weight * zp
+    sub_f, sub_s = F[np.ix_(idx, idx)], S[np.ix_(idx, idx)]
+    iu = np.triu_indices(len(idx), 1)
+    f, r = sub_f[iu], np.sort(sub_s[iu])
+    order = np.argsort(f, kind='stable')
+    mapped = np.empty_like(f)
+    mapped[order] = r
+    out = np.zeros_like(sub_s)
+    out[iu] = mapped
+    out = out + out.T
+    np.fill_diagonal(out, np.diag(sub_s))
+    S[np.ix_(idx, idx)] = out
+    return S
 
 
 def scale(S, thr_auto, thr_candidate):
@@ -257,6 +295,7 @@ class Matcher:
         Chế độ single: AUTO = CAND = None (điểm đã ở đúng thang). Chế độ hybrid: AUTO / CAND là ma trận
         thr_auto / thr_candidate của model chấm từng cặp; run() cộng điểm biển số vào cosine gốc rồi mới
         quy về thang chung bằng `scale`."""
+        self.person_used = False
         c, N = self.c, len(TL)
         for t in TL:                                                     # tracklet tự tạo chỉ có 'vec' (selftest, code cũ)
             if 'vecs' not in t:
@@ -277,8 +316,22 @@ class Matcher:
             view = [c['views'].get(t['camera_id']) or 'unknown' for t in TL]
             side = np.array([view_side(a, b, h['unknown_view']) for a in view for b in view], object).reshape(N, N)
             S, AUTO, CAND = (np.zeros((N, N), np.float32) for _ in range(3))
+            pc = h.get('person') or {}
+            P = has_p = None
+            if pc.get('enabled'):
+                pm = pc.get('model') or 'clipreid_person_vitb16'
+                has_p = np.array([pm in t['vecs'] for t in TL], bool)
+                if has.any() and not has_p[has].any():
+                    print(f'CẢNH BÁO ghép: hybrid.person bật nhưng JSON không có vector {pm} (chạy bằng engine cũ hoặc '
+                          f'tắt reid.person) → ghép chỉ bằng vector xe', flush=True)
+                    self.person_used = False
+                else:
+                    self.person_used = True
+                    P = self._cos(TL, has_p, pm)
             for model in dict.fromkeys(h[k]['model'] for k in sides):
                 cos = self._cos(TL, has, model)
+                if P is not None:
+                    cos = fuse_person(cos, P, has, has_p, [t['camera_id'] for t in TL], float(pc.get('weight', 2.0)))
                 for k in sides:
                     if h[k]['model'] == model:
                         m = side == k
@@ -352,6 +405,10 @@ class Matcher:
             x = S[np.ix_(ma, mb)]
             return float(np.nanmean(x)) if np.isfinite(x).any() else np.nan
 
+        def max_s(ma, mb):
+            x = S[np.ix_(ma, mb)]
+            return float(np.nanmax(x)) if np.isfinite(x).any() else np.nan
+
         def join(A, B, how):
             for x in mem[B]:
                 owner[x] = A
@@ -375,7 +432,7 @@ class Matcher:
             ma, mb = mem[A], mem[B]
             if set(cam[ma]) & set(cam[mb]) or not OK[np.ix_(ma, mb)].all():
                 lost.append((s, i, j)); continue
-            m = mean_s(ma, mb)
+            m = max_s(ma, mb) if c.get('group_rule', 'mean') == 'max' else mean_s(ma, mb)
             if not np.isnan(m) and m < c['thr_auto']:
                 lost.append((s, i, j)); continue
             join(A, B, WHY.get((i, j), 'vector'))
@@ -429,6 +486,7 @@ class Matcher:
         multi = [v for v in vehicles if len(v['cameras']) > 1]
         summary = {'tracklets': N, 'co_vector': int(has.sum()), 'xe': len(vehicles), 'xe_qua_nhieu_camera': len(multi),
                    'cap_chon_nhau': getattr(self, 'mutual_pairs', 0),
+                   'reid_nguoi': getattr(self, 'person_used', False), 'group_rule': c.get('group_rule', 'mean'),
                    'ung_vien': len(cand), 'quyet_dinh_da_ap': len(must) + len(cannot)}
         return {'schema': 'match-1.0', 'created_at': datetime.now().astimezone().isoformat(timespec='seconds'),
                 'params': self.c, 'summary': summary, 'vehicles': vehicles, 'tracklet_to_global': gid_of,
