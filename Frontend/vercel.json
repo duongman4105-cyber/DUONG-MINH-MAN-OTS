@@ -1,8 +1,27 @@
 {
   "rewrites": [
     {
+      "source": "/api/v1/:path*",
+      "destination": "https://g310-mtmct-api.duckdns.org/api/v1/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://g310-mtmct-api.duckdns.org/health"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/api/v1/:path*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "private, no-store"
+        }
+      ]
     }
   ]
 }
