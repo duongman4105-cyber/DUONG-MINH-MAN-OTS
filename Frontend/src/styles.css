@@ -137,6 +137,7 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .topbar { position: sticky; top: 0; z-index: 20; min-height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 28px; border-bottom: 1px solid #e4eaf2; background: rgba(255,255,255,.94); backdrop-filter: blur(10px); }
 .breadcrumb { display: flex; align-items: center; gap: 8px; color: #7e8b9f; font-size: 13.5px; }
 .breadcrumb strong { color: #24334d; font-weight: 700; }
+.topbar > div:first-child, .breadcrumb { min-width: 0; overflow-wrap: anywhere; }
 .topbar-actions { display: flex; align-items: center; gap: 10px; }
 .server-state { display: inline-flex; align-items: center; gap: 7px; color: #526178; font-size: 13px; }
 .topbar-menu-anchor { position: relative; }
@@ -322,8 +323,14 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .review-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }
 .review-row .in { width: auto; }
 .review-queue { display: grid; gap: 8px; max-height: 540px; overflow-y: auto; }
-.queue-card { padding: 10px 12px; border: 1px solid #e4eaf2; border-radius: 8px; background: #fff; display: grid; gap: 4px; text-align: left; }
+.review-queue, .queue-card, .queue-card > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.queue-card .review-row { flex-wrap: nowrap; }
+.queue-card .review-row strong { min-width: 0; }
+.queue-card .status-badge { flex: none; }
+.queue-card { width: 100%; padding: 10px 12px; border: 1px solid #e4eaf2; border-radius: 8px; background: #fff; display: grid; gap: 4px; text-align: left; }
 .queue-card.on { border-color: #2874e8; background: #f0f6ff; }
+.review-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; padding: 10px 12px; border-radius: 8px; background: #f0f6ff; color: #324e76; font-size: 14px; }
+.review-summary strong { color: #1d5bd6; font-variant-numeric: tabular-nums; }
 .review-comparison { display: grid; gap: 16px; padding: 18px; }
 .review-vehicle { display: grid; gap: 10px; padding: 14px; }
 .review-tracklet { font-size: 12.5px; word-break: break-all; }
@@ -352,7 +359,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
   .review-large-crop { height: min(43vw, 190px); }
   .review-decisions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .review-decisions .btn { padding: 6px; }
-  .review-decisions .btn:nth-child(n+3) { grid-column: 1 / -1; }
   .review-page .modal-actions { flex-wrap: wrap; }
 }
 
@@ -489,7 +495,8 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 }
 
 @media (max-width: 480px) {
-  .topbar { padding-inline: 10px; gap: 8px; }
+  .topbar { padding-inline: 14px; gap: 8px; }
+  .topbar-popover { max-width: calc(100vw - 76px); }
   .topbar-actions { gap: 6px; }
   .breadcrumb > span, .breadcrumb > svg { display: none; }
   .breadcrumb strong { overflow-wrap: anywhere; }

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Download, RotateCcw, Sparkles, Video, ZoomIn } from "lucide-react";
 import {
-  decideCandidateById,
   deleteMatchDecision,
   getBatchDetails,
   listCandidates,
@@ -11,6 +10,16 @@ import {
 } from "../api.js";
 import { AuthImage, EmptyState, ErrorState, LoadingSkeleton, Modal, StatusBadge } from "../components/SharedUI.jsx";
 import { labelColor, labelVehicleType } from "../lib/labels.js";
+import { formatTimeOnly } from "../lib/format.js";
+
+function shortTracklet(id) {
+  const suffix = /(?:^|_)(\d+)$/.exec(id || "");
+  return suffix ? "#" + suffix[1] : id || "—";
+}
+
+function matchScore(score) {
+  return score != null && score !== "" && Number.isFinite(Number(score)) ? Number(score).toFixed(2) : "—";
+}
 
 export default function ReviewPage({ batches, initialBatchId, matchSettings, onRefreshGlobal, onOpenVideo, onAskConfirm, onNotify }) {
   const [batchId, setBatchId] = useState(() => initialBatchId || batches[0]?.batch_id || "");
@@ -134,20 +143,6 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
     }
   }, [batchId, saving, loadBatchReview, onNotify]);
 
-  async function decideNow(cand, decision) {
-    if (!cand || saving) return;
-    setSaving(true);
-    try {
-      await decideCandidateById(cand.id, decision);
-      onNotify("Đã chốt quyết định và kích hoạt ghép lại cho đợt.");
-      await Promise.all([loadBatchReview(), onRefreshGlobal()]);
-    } catch (err) {
-      onNotify(err.message, true);
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function undoDecision(cand) {
     if (!cand || saving) return;
     setSaving(true);
@@ -262,7 +257,10 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
                     <StatusBadge status={c.status} />
                   </div>
                   <span style={{ fontSize: 12.5, color: "#5b6672" }}>
-                    {c.tracklet_a} ↔ {c.tracklet_b} · điểm {c.score != null ? Number(c.score).toFixed(2) : "—"}
+                    <span title={c.tracklet_a}>{shortTracklet(c.tracklet_a)}</span>
+                    {" ↔ "}
+                    <span title={c.tracklet_b}>{shortTracklet(c.tracklet_b)}</span>
+                    {" · Điểm "}{matchScore(c.score)}
                   </span>
                 </button>
               ))}
@@ -294,6 +292,15 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
                   Cặp sau ›
                 </button>
               </div>
+              <div className="review-summary">
+                <span>Điểm ghép <strong>{matchScore(current.score)}</strong></span>
+                <span>Lý do duyệt · {current.kind || "Chưa có thông tin"}</span>
+                {current.status !== "pending" && (
+                  <button className="btn btn-sm" disabled={saving} onClick={() => undoDecision(current)} type="button">
+                    <RotateCcw size={14} /> Hoàn tác quyết định
+                  </button>
+                )}
+              </div>
               <div className="compare-pair-grid">
                 {[
                   { side: "Xe A", cam: current.camera_a || evA?.cam_id, tracklet: current.tracklet_a, crop: current.crop_a || evA?.image_path, ev: evA, job: jobA },
@@ -314,6 +321,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
                       {item.crop && <ZoomIn className="zoom-badge" aria-hidden="true" />}
                     </button>
                     <div style={{ fontSize: 13.5, color: "#5b6672", display: "grid", gap: 2 }}>
+                      <span>Giờ xe qua <strong>{formatTimeOnly(item.ev?.timestamp)}</strong></span>
                       <span>Loại: <b>{labelVehicleType(item.ev?.vehicle_type)}</b> · Màu: <b>{labelColor(item.ev?.color)}</b></span>
                       <span>Tracklet: <span className="review-tracklet">{item.tracklet}</span></span>
                     </div>
@@ -339,14 +347,6 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
                 <button className="btn btn-danger" disabled={saving} onClick={() => saveDraft(current, "different")} type="button">
                   Khác xe (D)
                 </button>
-                <button className="btn" disabled={saving} onClick={() => decideNow(current, "same")} type="button">
-                  <Sparkles size={14} /> Chốt cùng xe &amp; ghép lại
-                </button>
-                {current.status !== "pending" && (
-                  <button className="btn" disabled={saving} onClick={() => undoDecision(current)} type="button">
-                    <RotateCcw size={14} /> Hoàn tác quyết định
-                  </button>
-                )}
               </div>
             </>
           ) : (
