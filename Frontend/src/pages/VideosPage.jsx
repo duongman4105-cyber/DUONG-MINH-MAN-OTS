@@ -113,6 +113,15 @@ function resolveTrackBox(index, frame) {
     : null;
 }
 
+function parseKeyframeBox(value, fallbackFrame) {
+  if (!Array.isArray(value) || value.length < 4) return null;
+  const carriesFrame = value.length >= 5 && Number.isFinite(Number(value[0]));
+  const frame = carriesFrame ? Number(value[0]) : Number(fallbackFrame);
+  const box = (carriesFrame ? value.slice(1, 5) : value.slice(0, 4)).map(Number);
+  if (!Number.isFinite(frame) || !box.every(Number.isFinite)) return null;
+  return { frame: Math.round(frame), box };
+}
+
 function VideoTile({
   job,
   src,
@@ -124,6 +133,7 @@ function VideoTile({
   masterTimeMs,
   videoReadyVersion,
   onSelectTrack,
+  onJumpToTime,
   videoRefs,
   onVideoReady,
   onMediaError,
@@ -146,14 +156,18 @@ function VideoTile({
   const height = Number(job.video?.height) || 0;
   const durationSeconds = videoDurationSeconds(job) || videoElementRef.current?.duration || 0;
   const boxIndexes = useMemo(() => tracklets.map((track) => {
-    const boxes = (track.boxes || [])
-      .filter((box) => Array.isArray(box) && box.length >= 5)
-      .map((box) => ({
-        frame: Math.round(Number(box[0])),
-        box: box.slice(1, 5).map(Number),
-      }))
-      .filter((item) => Number.isFinite(item.frame) && item.box.every(Number.isFinite))
-      .sort((left, right) => left.frame - right.frame);
+    const frameBoxes = track.boxes?.length
+      ? track.boxes
+        .filter((box) => Array.isArray(box) && box.length >= 5)
+        .map((box) => ({
+          frame: Math.round(Number(box[0])),
+          box: box.slice(1, 5).map(Number),
+        }))
+        .filter((item) => Number.isFinite(item.frame) && item.box.every(Number.isFinite))
+      : [track.first_box, track.last_box, track.best_box]
+        .map((box) => parseKeyframeBox(box, track.best_frame))
+        .filter(Boolean);
+    const boxes = frameBoxes.sort((left, right) => left.frame - right.frame);
     return {
       track,
       boxes,
@@ -410,13 +424,21 @@ function VideoTile({
               <div aria-label="Xe hiện diện trong video" className="video-presence-chips">
                 {fallbackPresence.map((track) => {
                   const id = track.global_id || track.tracklet_id;
+                  const sampleBox = parseKeyframeBox(track.best_box, track.best_frame)
+                    || parseKeyframeBox(track.first_box, track.best_frame)
+                    || parseKeyframeBox(track.last_box, track.best_frame);
                   return (
                     <button
                       className={`video-presence-chip ${selectedTrack && localTrackKey(selectedTrack) === localTrackKey(track) ? "selected" : ""}`}
                       key={track.tracklet_id}
-                      onClick={() => onSelectTrack(track)}
+                      onClick={() => {
+                        onSelectTrack(track);
+                        if (sampleBox && videoStartMs != null) {
+                          onJumpToTime(videoStartMs + (sampleBox.frame / fps) * 1000);
+                        }
+                      }}
                       style={{ "--track-color": trackColor(track) }}
-                      title={id}
+                      title={sampleBox ? `${id} · tới frame ${sampleBox.frame}` : id}
                       type="button"
                     >
                       {shortGlobalId(id)}
@@ -657,6 +679,12 @@ export default function VideosPage({
     setFollowSelected(true);
   }, []);
 
+  const jumpToTime = useCallback((timeMs) => {
+    setPlaying(false);
+    Object.values(videoRefs.current).forEach((video) => video?.pause());
+    setMasterTimeMs(timeMs);
+  }, []);
+
   function togglePlayback() {
     if (playing) {
       setPlaying(false);
@@ -861,6 +889,7 @@ export default function VideosPage({
                     job={job}
                     key={job.job_id}
                     masterTimeMs={masterTimeMs}
+                    onJumpToTime={jumpToTime}
                     onRetry={() => retryStream(job)}
                     onSelectTrack={selectTrack}
                     onMediaError={(event) => handleMediaError(job, event)}

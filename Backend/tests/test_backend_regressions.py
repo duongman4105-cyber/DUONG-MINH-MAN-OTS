@@ -706,6 +706,8 @@ class BackendRegressionTests(unittest.TestCase):
                         {
                             "tracklet_id": "overlay-legacy-track",
                             "is_moving": True,
+                            "best_frame": 15,
+                            "best_box": [15, 30, 40, 90, 120],
                         }
                     ],
                 }
@@ -808,6 +810,8 @@ class BackendRegressionTests(unittest.TestCase):
         self.assertFalse(by_job["overlay-legacy-job"]["has_boxes"])
         self.assertFalse(legacy_tracklet["has_boxes"])
         self.assertEqual(legacy_tracklet["boxes"], [])
+        self.assertEqual(legacy_tracklet["best_frame"], 15)
+        self.assertEqual(legacy_tracklet["best_box"], [15, 30, 40, 90, 120])
 
     def test_write_endpoints_require_admin_and_admin_token_can_write(self):
         test_engine = create_engine(
