@@ -775,18 +775,37 @@ class BackendRegressionTests(unittest.TestCase):
         by_job = {item["job_id"]: item for item in response["jobs"]}
         tracklet = by_job["overlay-job"]["tracklets"][0]
         self.assertEqual(by_job["overlay-job"]["view"], "front")
+        self.assertTrue(by_job["overlay-job"]["has_boxes"])
+        self.assertEqual(
+            {
+                key: by_job["overlay-job"]["video"][key]
+                for key in ("fps", "width", "height", "start_time")
+            },
+            {
+                "fps": 25,
+                "width": 1920,
+                "height": 1080,
+                "start_time": "2026-01-01T10:00:00+07:00",
+            },
+        )
         self.assertEqual(
             tracklet["boxes"],
             [[10, 10, 20, 100, 120], [11, 12, 22, 102, 122]],
         )
+        self.assertEqual(tracklet["first_box"], [10, 20, 100, 120])
+        self.assertEqual(tracklet["last_box"], [12, 22, 102, 122])
         self.assertEqual(tracklet["global_id"], "G000052")
         self.assertEqual(tracklet["event_id"], 1)
+        self.assertEqual(tracklet["vehicle_type"], "car")
+        self.assertEqual(tracklet["color"], "white")
+        self.assertEqual(tracklet["plate_text"], "30A12345")
         self.assertTrue(tracklet["has_boxes"])
         self.assertNotIn("embeddings", response_body.decode())
         self.assertEqual(response["journeys"][0]["global_id"], "G000052")
         self.assertEqual(response["journeys"][0]["cameras"], ["overlay-cam"])
         self.assertEqual(response["journeys"][0]["event_ids"], [tracklet["event_id"]])
         legacy_tracklet = by_job["overlay-legacy-job"]["tracklets"][0]
+        self.assertFalse(by_job["overlay-legacy-job"]["has_boxes"])
         self.assertFalse(legacy_tracklet["has_boxes"])
         self.assertEqual(legacy_tracklet["boxes"], [])
 

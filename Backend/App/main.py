@@ -1514,9 +1514,27 @@ def get_batch_video_overlays(
                     "best_box",
                 )
             }
+            tracklet_info["first_box"] = tracklet.get("first_box") or (
+                boxes[0][1:5] if boxes else None
+            )
+            tracklet_info["last_box"] = tracklet.get("last_box") or (
+                boxes[-1][1:5] if boxes else None
+            )
+            event_info = {
+                "event_id": None,
+                "global_id": None,
+                "vehicle_id": None,
+                "match_method": None,
+                "crop_url": None,
+                "plate_text": None,
+                "color": None,
+                "color_conf": None,
+                "vehicle_type": None,
+            }
+            event_info.update(ev_info or {})
             tracklet_info.update(
                 {
-                    **(ev_info or {}),
+                    **event_info,
                     "has_boxes": bool(boxes),
                     "boxes": boxes,
                 }
@@ -1531,6 +1549,9 @@ def get_batch_video_overlays(
                 "start_time": job.start_time,
                 "view": config.view if config else "unknown",
                 "video": video_info,
+                "has_boxes": any(
+                    bool(tracklet.get("boxes")) for tracklet in tracklets_out
+                ),
                 "tracklets": tracklets_out,
             }
         )
