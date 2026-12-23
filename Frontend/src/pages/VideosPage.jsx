@@ -19,7 +19,8 @@ const RANGE_OPTIONS = [
 const BOX_COLORS = ["#ec4899", "#22d3ee", "#4ade80", "#fb923c", "#a78bfa", "#f43f5e", "#2dd4bf"];
 
 function localTrackKey(track) {
-  return track.global_id || `tracklet:${track.tracklet_id}`;
+  if (!track) return "";
+  return track?.global_id || `tracklet:${track?.tracklet_id ?? "unknown"}`;
 }
 
 function shortGlobalId(globalId) {
@@ -73,6 +74,7 @@ function edgeLabel(value) {
 }
 
 function trackColor(track) {
+  if (!track) return BOX_COLORS[0];
   const key = localTrackKey(track);
   let hash = 0;
   for (let index = 0; index < key.length; index += 1) {
@@ -82,8 +84,9 @@ function trackColor(track) {
 }
 
 function resolveTrackBox(index, frame) {
-  const exact = index.byFrame.get(frame);
-  if (exact) return exact;
+  if (!index?.track || !Array.isArray(index.boxes) || !index.boxes.length) return null;
+  const exact = index.byFrame?.get(frame);
+  if (exact) return { track: index.track, box: exact.box };
 
   let low = 0;
   let high = index.boxes.length;
@@ -149,14 +152,16 @@ function VideoTile({
     if (element) videoRefs.current[job.job_id] = element;
     else delete videoRefs.current[job.job_id];
   }, [job.job_id, videoRefs]);
-  const tracklets = job.tracklets || [];
+  const tracklets = Array.isArray(job.tracklets)
+    ? job.tracklets.filter((track) => track && typeof track === "object")
+    : [];
   const videoStartMs = timestampMs(job.video?.start_time || job.start_time);
   const fps = Number(job.video?.fps) > 0 ? Number(job.video.fps) : 25;
   const width = Number(job.video?.width) || 0;
   const height = Number(job.video?.height) || 0;
   const durationSeconds = videoDurationSeconds(job) || videoElementRef.current?.duration || 0;
   const boxIndexes = useMemo(() => tracklets.map((track) => {
-    const frameBoxes = track.boxes?.length
+    const frameBoxes = Array.isArray(track.boxes) && track.boxes.length
       ? track.boxes
         .filter((box) => Array.isArray(box) && box.length >= 5)
         .map((box) => ({
@@ -254,14 +259,16 @@ function VideoTile({
     const selectedKey = selectedTrack ? localTrackKey(selectedTrack) : null;
     const items = boxIndexes
       .map((index) => resolveTrackBox(index, currentFrame))
-      .filter(Boolean)
+      .filter((item) => item?.track && Array.isArray(item.box) && item.box.length >= 4)
       .sort((left, right) => {
-        const leftSelected = selectedKey && localTrackKey(left.track) === selectedKey;
-        const rightSelected = selectedKey && localTrackKey(right.track) === selectedKey;
+        const leftSelected = selectedKey && localTrackKey(left?.track) === selectedKey;
+        const rightSelected = selectedKey && localTrackKey(right?.track) === selectedKey;
         return Number(leftSelected) - Number(rightSelected);
       });
 
-    items.forEach(({ track, box }) => {
+    items.forEach((item) => {
+      if (!item?.track || !Array.isArray(item.box) || item.box.length < 4) return;
+      const { track, box } = item;
       const [x1, y1, x2, y2] = box;
       const x = renderX + x1 * sx;
       const y = renderY + y1 * sy;
@@ -306,9 +313,9 @@ function VideoTile({
         context.strokeRect(x, y, boxWidth, boxHeight);
       }
 
-      const code = track.global_id
-        ? shortGlobalId(track.global_id)
-        : `#${track.local_track_id ?? shortGlobalId(track.tracklet_id)}`;
+      const code = track?.global_id
+        ? shortGlobalId(track?.global_id)
+        : `#${track?.local_track_id ?? shortGlobalId(track?.tracklet_id)}`;
       const label = selected
         ? `${track.plate_text || code} · ${labelVehicleType(track.vehicle_type)}`
         : code;
@@ -325,7 +332,7 @@ function VideoTile({
       context.fillText(label, labelX + 5, labelY + labelHeight - 4, labelWidth - 8);
       activeHitboxes.current.push({
         track,
-        id: track.global_id || track.tracklet_id,
+        id: track?.global_id || track?.tracklet_id || "",
         x,
         y,
         width: boxWidth,
@@ -346,9 +353,10 @@ function VideoTile({
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
     const hit = activeHitboxes.current
-      .filter((item) => x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
+      .filter((item) => item?.track
+        && x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
       .sort((left, right) => left.width * left.height - right.width * right.height)[0];
-    if (hit) onSelectTrack(hit.track);
+    if (hit?.track) onSelectTrack(hit.track);
     else onExpand();
   }
 
@@ -358,7 +366,8 @@ function VideoTile({
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
     const hit = activeHitboxes.current
-      .filter((item) => x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
+      .filter((item) => item?.track
+        && x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
       .sort((left, right) => left.width * left.height - right.width * right.height)[0];
     event.currentTarget.style.cursor = hit ? "pointer" : "default";
     event.currentTarget.title = hit?.id || "";
@@ -423,10 +432,11 @@ function VideoTile({
             {fallbackPresence.length > 0 && (
               <div aria-label="Xe hiện diện trong video" className="video-presence-chips">
                 {fallbackPresence.map((track) => {
-                  const id = track.global_id || track.tracklet_id;
-                  const sampleBox = parseKeyframeBox(track.best_box, track.best_frame)
-                    || parseKeyframeBox(track.first_box, track.best_frame)
-                    || parseKeyframeBox(track.last_box, track.best_frame);
+                  if (!track) return null;
+                  const id = track?.global_id || track?.tracklet_id;
+                  const sampleBox = parseKeyframeBox(track?.best_box, track?.best_frame)
+                    || parseKeyframeBox(track?.first_box, track?.best_frame)
+                    || parseKeyframeBox(track?.last_box, track?.best_frame);
                   return (
                     <button
                       className={`video-presence-chip ${selectedTrack && localTrackKey(selectedTrack) === localTrackKey(track) ? "selected" : ""}`}
@@ -529,10 +539,17 @@ export default function VideosPage({
     Promise.all([getBatchDetails(selectedBatchId), getBatchVideoOverlays(selectedBatchId)])
       .then(([batch, overlay]) => {
         if (!active) return;
-        const detailsByJob = new Map((batch.jobs || []).map((job) => [job.job_id, job]));
-        const mergedJobs = (overlay.jobs || []).map((job) => ({ ...detailsByJob.get(job.job_id), ...job }));
+        const detailsByJob = new Map(
+          (Array.isArray(batch.jobs) ? batch.jobs : [])
+            .filter((job) => job && typeof job === "object")
+            .map((job) => [job.job_id, job]),
+        );
+        const overlayJobs = Array.isArray(overlay.jobs)
+          ? overlay.jobs.filter((job) => job && typeof job === "object")
+          : [];
+        const mergedJobs = overlayJobs.map((job) => ({ ...detailsByJob.get(job.job_id), ...job }));
         setJobs(mergedJobs);
-        setJourneys(overlay.journeys || []);
+        setJourneys(Array.isArray(overlay.journeys) ? overlay.journeys.filter(Boolean) : []);
         setBatchName(batch.name || batch.batch_id);
         sessionStorage.setItem("mtmct_active_batch", selectedBatchId);
         setPickedCams((current) => {
@@ -568,15 +585,17 @@ export default function VideosPage({
   }, [batches, rangeKey]);
 
   const allTracks = useMemo(() => jobs.flatMap((job) =>
-    (job.tracklets || []).map((track) => ({ ...track, job_id: job.job_id, camera_id: job.camera_id, batch_id: selectedBatchId })),
+    (Array.isArray(job.tracklets) ? job.tracklets : [])
+      .filter((track) => track && typeof track === "object")
+      .map((track) => ({ ...track, job_id: job.job_id, camera_id: job.camera_id, batch_id: selectedBatchId })),
   ), [jobs, selectedBatchId]);
   const selectedTrack = allTracks.find((track) => localTrackKey(track) === selectedGlobalId)
-    || allTracks.find((track) => track.global_id === selectedGlobalId)
+    || allTracks.find((track) => track?.global_id === selectedGlobalId)
     || null;
   const selectedJourney = journeys.find((journey) =>
-    (journey.global_id && journey.global_id === selectedTrack?.global_id)
-    || journey.vehicle_id === selectedTrack?.vehicle_id
-    || journey.vehicle_id === selectedTrack?.tracklet_id,
+    (journey?.global_id && journey?.global_id === selectedTrack?.global_id)
+    || journey?.vehicle_id === selectedTrack?.vehicle_id
+    || journey?.vehicle_id === selectedTrack?.tracklet_id,
   );
   const selectedCameraIds = useMemo(
     () => selectedJourney?.cameras || (selectedTrack ? [selectedTrack.camera_id] : []),
@@ -739,8 +758,8 @@ export default function VideosPage({
 
   function jumpToCamera(cameraId) {
     const match = allTracks.find((track) =>
-      track.camera_id === cameraId && localTrackKey(track) === selectedGlobalId,
-    ) || allTracks.find((track) => track.camera_id === cameraId && track.global_id === selectedTrack?.global_id);
+      track?.camera_id === cameraId && localTrackKey(track) === selectedGlobalId,
+    ) || allTracks.find((track) => track?.camera_id === cameraId && track?.global_id === selectedTrack?.global_id);
     const target = timestampMs(match?.t_start);
     if (target != null) setMasterTimeMs(target);
   }
@@ -940,8 +959,8 @@ export default function VideosPage({
                     <strong>Ghép giữa camera</strong>
                     <div className="journey-link-meta">
                       <span>Mã xe</span>
-                      <b title={selectedTrack.global_id || selectedTrack.tracklet_id}>
-                        {shortGlobalId(selectedTrack.global_id || selectedTrack.tracklet_id)}
+                      <b title={selectedTrack?.global_id || selectedTrack?.tracklet_id}>
+                        {shortGlobalId(selectedTrack?.global_id || selectedTrack?.tracklet_id)}
                       </b>
                     </div>
                     <span className="journey-camera-label">Camera đã qua</span>
@@ -959,7 +978,7 @@ export default function VideosPage({
                     onClick={() => onOpenJourney?.({
                       event_id: firstEventId,
                       batch_id: selectedBatchId,
-                      global_id: selectedTrack.global_id,
+                      global_id: selectedTrack?.global_id,
                       vehicle_id: selectedTrack.vehicle_id || selectedTrack.tracklet_id,
                     })}
                     type="button"
@@ -973,9 +992,9 @@ export default function VideosPage({
                   <Car size={30} />
                   <p>Chọn một khung xe để xem thông tin.</p>
                   {allTracks.slice(0, 5).map((track) => (
-                    <button className="journey-suggestion" key={track.tracklet_id} onClick={() => selectTrack(track)} type="button">
-                      <span title={track.global_id || track.tracklet_id}>
-                        {shortGlobalId(track.global_id || track.tracklet_id)}
+                    <button className="journey-suggestion" key={track?.tracklet_id} onClick={() => selectTrack(track)} type="button">
+                      <span title={track?.global_id || track?.tracklet_id}>
+                        {shortGlobalId(track?.global_id || track?.tracklet_id)}
                       </span>
                       <small>{track.camera_id} · {labelVehicleType(track.vehicle_type)}</small>
                     </button>
