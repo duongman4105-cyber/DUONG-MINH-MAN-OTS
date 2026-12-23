@@ -89,6 +89,9 @@ const USER_NAV = [
 ];
 
 const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models", "settings", "quality", "users"]);
+const ACTIVE_PAGE_KEY = "mtmct_active_page";
+const ACTIVE_BATCH_KEY = "mtmct_active_batch";
+const NAVIGABLE_PAGE_IDS = new Set([...ADMIN_NAV, ...USER_NAV].map(({ id }) => id));
 const SETTINGS_KEY = "g310_match_settings";
 const KAGGLE_COOLDOWN_MS = 180_000;
 
@@ -162,13 +165,13 @@ export default function App() {
   const [welcomeUser, setWelcomeUser] = useState(null);
   const [booting, setBooting] = useState(() => Boolean(localStorage.getItem(TOKEN_KEY)));
   const [authNotice, setAuthNotice] = useState("");
-  const [page, setPage] = useState("main");
+  const [page, setPage] = useState(() => sessionStorage.getItem(ACTIVE_PAGE_KEY) || "main");
 
   // Shared global data
   const [healthInfo, setHealthInfo] = useState(null);
   const [apiConnected, setApiConnected] = useState(null);
   const [overviewStats, setOverviewStats] = useState(null);
-  const [targetBatchId, setTargetBatchId] = useState("");
+  const [targetBatchId, setTargetBatchId] = useState(() => sessionStorage.getItem(ACTIVE_BATCH_KEY) || "");
   const [batches, setBatches] = useState([]);
   const [cameras, setCameras] = useState([]);
   const [events, setEvents] = useState([]);
@@ -245,6 +248,10 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [welcomeUser]);
 
+  useEffect(() => {
+    if (user && page !== "journey") sessionStorage.setItem(ACTIVE_PAGE_KEY, page);
+  }, [page, user]);
+
   const loadData = useCallback(async (
     authToken = token,
     activeRange = rangeKey,
@@ -292,7 +299,10 @@ export default function App() {
       .then((me) => {
         if (!mounted) return;
         setUser(me);
-        setPage(me.role === "admin" ? "main" : "user-home");
+        const savedPage = sessionStorage.getItem(ACTIVE_PAGE_KEY);
+        const canRestorePage = NAVIGABLE_PAGE_IDS.has(savedPage)
+          && (!ADMIN_ONLY_IDS.has(savedPage) || me.role === "admin");
+        setPage(canRestorePage ? savedPage : me.role === "admin" ? "main" : "user-home");
         localStorage.setItem(USER_KEY, JSON.stringify(me));
         loadData(token, rangeKey);
       })
@@ -372,6 +382,8 @@ export default function App() {
     setReportList(null);
     setJourneyBack("search");
     setTargetBatchId("");
+    sessionStorage.removeItem(ACTIVE_PAGE_KEY);
+    sessionStorage.removeItem(ACTIVE_BATCH_KEY);
     setOverviewStats(null);
     setBatches([]);
     setCameras([]);
@@ -402,6 +414,7 @@ export default function App() {
 
   function navigateTo(target, batchId = "") {
     setTargetBatchId(batchId);
+    if (batchId) sessionStorage.setItem(ACTIVE_BATCH_KEY, batchId);
     if (ADMIN_ONLY_IDS.has(target) && user?.role !== "admin") {
       setPage(target);
       return;
@@ -736,7 +749,7 @@ export default function App() {
               isAdmin={isAdmin}
               onBack={() => navigateTo(journeyBack)}
               backPage={journeyBack}
-              onOpenMultiVideo={() => navigateTo("videos", selectedTrack?.batch_id)}
+              onOpenMultiVideo={(batchId) => navigateTo("videos", batchId || selectedTrack?.batch_id)}
               onReportWrong={extendedApi ? handleReportWrong : null}
               onSplitJourney={handleSplitJourney}
               track={selectedTrack}
@@ -744,7 +757,14 @@ export default function App() {
           )}
 
           {page === "videos" && (
-            <VideosPage initialBatchId={targetBatchId} batches={batches} isAdmin={isAdmin} onNotify={notify} />
+            <VideosPage
+              initialBatchId={targetBatchId}
+              initialGlobalId={selectedTrack?.batch_id === targetBatchId ? selectedTrack?.global_id : ""}
+              batches={batches}
+              isAdmin={isAdmin}
+              onNotify={notify}
+              onOpenJourney={openEventJourney}
+            />
           )}
 
           {(page === "events" || (page === "journey" && journeyBack === "events")) && (

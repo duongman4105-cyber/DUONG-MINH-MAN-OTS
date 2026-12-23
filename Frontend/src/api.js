@@ -186,6 +186,8 @@ export const createBatch = (payload) =>
   });
 export const getBatchDetails = (batchId) =>
   request(`/api/v1/batches/${encodeURIComponent(batchId)}`);
+export const getBatchVideoOverlays = (batchId) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/video-overlays`);
 export const deleteBatch = (batchId) =>
   request(`/api/v1/batches/${encodeURIComponent(batchId)}`, { method: "DELETE" });
 export const sealBatch = (batchId) =>

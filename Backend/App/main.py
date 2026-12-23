@@ -1393,6 +1393,158 @@ def get_batch_status(
     }
 
 
+@app.get("/api/v1/batches/{batch_id}/video-overlays", tags=["Batches & Jobs"])
+def get_batch_video_overlays(
+    batch_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Không tìm thấy batch")
+
+    jobs = (
+        db.query(models.Job)
+        .filter(models.Job.batch_id == batch_id)
+        .order_by(models.Job.created_at.asc())
+        .all()
+    )
+    events = (
+        db.query(models.Event, models.Vehicle)
+        .outerjoin(models.Vehicle, models.Event.vehicle_id == models.Vehicle.vehicle_id)
+        .filter(models.Event.batch_id == batch_id)
+        .order_by(models.Event.timestamp.asc(), models.Event.event_id.asc())
+        .all()
+    )
+
+    events_by_job_tracklet = {}
+    journey_groups = {}
+    for event, vehicle in events:
+        ev_info = {
+            "event_id": event.event_id,
+            "global_id": event.global_id,
+            "vehicle_id": event.vehicle_id,
+            "match_method": event.match_method,
+            "crop_url": _to_crop_url(event.image_path),
+            "plate_text": vehicle.plate_text if vehicle else None,
+            "color": vehicle.color if vehicle else None,
+            "color_conf": vehicle.color_conf if vehicle else None,
+            "vehicle_type": vehicle.vehicle_type if vehicle else None,
+            "camera_id": event.cam_id,
+            "timestamp": to_vn_iso(event.timestamp),
+            "t_end": to_vn_iso(event.t_end),
+        }
+        events_by_job_tracklet[(event.job_id, event.vehicle_id)] = ev_info
+
+        journey_key = event.global_id or f"tracklet:{event.vehicle_id}"
+        journey = journey_groups.setdefault(
+            journey_key,
+            {
+                "global_id": event.global_id,
+                "vehicle_id": event.vehicle_id,
+                "cameras": [],
+                "event_ids": [],
+                "plate_text": None,
+                "vehicle_type": None,
+                "color": None,
+                "events": [],
+            },
+        )
+        if event.cam_id and event.cam_id not in journey["cameras"]:
+            journey["cameras"].append(event.cam_id)
+        journey["event_ids"].append(event.event_id)
+        journey["events"].append(ev_info)
+        journey["plate_text"] = journey["plate_text"] or ev_info["plate_text"]
+        journey["vehicle_type"] = journey["vehicle_type"] or ev_info["vehicle_type"]
+        journey["color"] = journey["color"] or ev_info["color"]
+
+    jobs_out = []
+    for job in jobs:
+        config = (
+            db.query(models.CameraConfigVersion)
+            .filter(models.CameraConfigVersion.id == job.camera_config_version_id)
+            .first()
+            if job.camera_config_version_id
+            else None
+        )
+        raw_path = _managed_file_to_delete(job.raw_json_path, RAW_JSON_DIR)
+        payload = {}
+        if raw_path and raw_path.is_file():
+            try:
+                with raw_path.open(encoding="utf-8") as source:
+                    loaded = json.load(source)
+                if isinstance(loaded, dict):
+                    payload = loaded
+            except (OSError, json.JSONDecodeError):
+                logger.warning("Could not read video overlay JSON for job %s", job.job_id)
+
+        video = payload.get("video")
+        if not isinstance(video, dict):
+            video = {}
+        video_info = {
+            key: video.get(key)
+            for key in ("start_time", "fps", "width", "height", "n_frames", "duration_s")
+        }
+        tracklets_out = []
+        tracklets = payload.get("tracklets")
+        for tracklet in tracklets if isinstance(tracklets, list) else []:
+            if not isinstance(tracklet, dict) or not tracklet.get("tracklet_id"):
+                continue
+            ev_info = events_by_job_tracklet.get((job.job_id, str(tracklet["tracklet_id"])))
+            if not ev_info and not tracklet.get("is_moving", True):
+                continue
+            raw_boxes = tracklet.get("boxes")
+            boxes = []
+            if isinstance(raw_boxes, list):
+                for box in raw_boxes:
+                    if isinstance(box, (list, tuple)) and len(box) >= 5:
+                        boxes.append(list(box[:5]))
+            tracklet_info = {
+                key: tracklet.get(key)
+                for key in (
+                    "tracklet_id",
+                    "local_track_id",
+                    "t_start",
+                    "t_end",
+                    "duration_s",
+                    "n_frames",
+                    "entry_edge",
+                    "exit_edge",
+                    "best_frame",
+                    "best_box",
+                )
+            }
+            tracklet_info.update(
+                {
+                    **(ev_info or {}),
+                    "has_boxes": bool(boxes),
+                    "boxes": boxes,
+                }
+            )
+            tracklets_out.append(tracklet_info)
+
+        jobs_out.append(
+            {
+                "job_id": job.job_id,
+                "video_id": job.video_id,
+                "camera_id": job.camera_id,
+                "start_time": job.start_time,
+                "view": config.view if config else "unknown",
+                "video": video_info,
+                "tracklets": tracklets_out,
+            }
+        )
+
+    journeys = sorted(
+        journey_groups.values(),
+        key=lambda item: (
+            item["events"][0]["timestamp"] or "",
+            item["global_id"] or item["vehicle_id"] or "",
+        ),
+    )
+    return {"batch_id": batch.batch_id, "jobs": jobs_out, "journeys": journeys}
+
+
 @app.delete(
     "/api/v1/batches/{batch_id}",
     tags=["Batches & Jobs"],

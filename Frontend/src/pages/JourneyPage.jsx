@@ -259,7 +259,7 @@ export default function JourneyPage({
             >
               Camera sau →
             </button>
-            <button className="btn btn-sm" onClick={onOpenMultiVideo} type="button">
+            <button className="btn btn-sm" onClick={() => onOpenMultiVideo?.(track?.batch_id)} type="button">
               <Video size={13} /> Xem các camera cùng lúc
             </button>
           </div>

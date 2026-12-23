@@ -638,6 +638,158 @@ class BackendRegressionTests(unittest.TestCase):
         )
         return response_start["status"], response_body
 
+    def test_batch_video_overlays_include_boxes_journeys_and_legacy_tracklets(self):
+        test_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        models.Base.metadata.create_all(bind=test_engine)
+        TestSession = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+        with tempfile.TemporaryDirectory() as raw_dir:
+            raw_dir = Path(raw_dir)
+            with TestSession() as seed_db:
+                user = models.User(
+                    username="overlay-user",
+                    password_hash="unused",
+                    role="user",
+                    is_active=True,
+                )
+                camera = models.Camera(cam_id="overlay-cam", cam_name="Overlay camera")
+                batch = models.Batch(batch_id="overlay-batch", total_jobs=2)
+                config = models.CameraConfigVersion(
+                    camera_id=camera.cam_id,
+                    version=1,
+                    view="front",
+                    frame_width=1920,
+                    frame_height=1080,
+                    is_active=True,
+                )
+                vehicle = models.Vehicle(
+                    vehicle_id="overlay-track",
+                    plate_text="30A12345",
+                    color="white",
+                    color_conf=0.92,
+                    vehicle_type="car",
+                )
+                seed_db.add_all([user, camera, batch, config, vehicle])
+                seed_db.flush()
+                current_json = {
+                    "video": {
+                        "start_time": "2026-01-01T10:00:00+07:00",
+                        "fps": 25,
+                        "width": 1920,
+                        "height": 1080,
+                        "n_frames": 100,
+                        "duration_s": 4,
+                    },
+                    "tracklets": [
+                        {
+                            "tracklet_id": "overlay-track",
+                            "local_track_id": 44,
+                            "t_start": "2026-01-01T10:00:00+07:00",
+                            "t_end": "2026-01-01T10:00:04+07:00",
+                            "duration_s": 4,
+                            "n_frames": 100,
+                            "entry_edge": "top",
+                            "exit_edge": "bottom",
+                            "best_frame": 10,
+                            "best_box": [10, 10, 20, 100, 120],
+                            "boxes": [[10, 10, 20, 100, 120], [11, 12, 22, 102, 122]],
+                            "embeddings": [{"vector": [0.1, 0.2]}],
+                        }
+                    ],
+                }
+                legacy_json = {
+                    "video": {"fps": 30, "width": 1280, "height": 720},
+                    "tracklets": [
+                        {
+                            "tracklet_id": "overlay-legacy-track",
+                            "is_moving": True,
+                        }
+                    ],
+                }
+                (raw_dir / "current.json").write_text(
+                    json.dumps(current_json), encoding="utf-8"
+                )
+                (raw_dir / "legacy.json").write_text(
+                    json.dumps(legacy_json), encoding="utf-8"
+                )
+                job = models.Job(
+                    job_id="overlay-job",
+                    batch_id=batch.batch_id,
+                    video_id="overlay-video",
+                    camera_id=camera.cam_id,
+                    camera_config_version_id=config.id,
+                    start_time="2026-01-01T10:00:00+07:00",
+                    raw_json_path=str(raw_dir / "current.json"),
+                )
+                legacy_job = models.Job(
+                    job_id="overlay-legacy-job",
+                    batch_id=batch.batch_id,
+                    video_id="overlay-legacy-video",
+                    camera_id=camera.cam_id,
+                    camera_config_version_id=config.id,
+                    start_time="2026-01-01T10:01:00+07:00",
+                    raw_json_path=str(raw_dir / "legacy.json"),
+                )
+                seed_db.add_all([job, legacy_job])
+                seed_db.flush()
+                seed_db.add(
+                    models.Event(
+                        batch_id=batch.batch_id,
+                        job_id=job.job_id,
+                        video_id=job.video_id,
+                        cam_id=camera.cam_id,
+                        vehicle_id=vehicle.vehicle_id,
+                        global_id="G000052",
+                        timestamp=datetime(2026, 1, 1, 3, 0, tzinfo=timezone.utc),
+                        t_end=datetime(2026, 1, 1, 3, 0, 4, tzinfo=timezone.utc),
+                        match_method="hybrid",
+                        image_path="static/crops/overlay.jpg",
+                    )
+                )
+                seed_db.commit()
+                token = create_access_token(user)
+
+            def override_get_db():
+                with TestSession() as session:
+                    yield session
+
+            previous_overrides = main.app.dependency_overrides.copy()
+            main.app.dependency_overrides[get_db] = override_get_db
+            try:
+                with patch.object(main, "RAW_JSON_DIR", raw_dir):
+                    status_code, response_body = self.asgi_request(
+                        "/api/v1/batches/overlay-batch/video-overlays",
+                        "GET",
+                        token,
+                    )
+            finally:
+                main.app.dependency_overrides.clear()
+                main.app.dependency_overrides.update(previous_overrides)
+                test_engine.dispose()
+
+        self.assertEqual(status_code, 200, response_body.decode())
+        response = json.loads(response_body)
+        by_job = {item["job_id"]: item for item in response["jobs"]}
+        tracklet = by_job["overlay-job"]["tracklets"][0]
+        self.assertEqual(by_job["overlay-job"]["view"], "front")
+        self.assertEqual(
+            tracklet["boxes"],
+            [[10, 10, 20, 100, 120], [11, 12, 22, 102, 122]],
+        )
+        self.assertEqual(tracklet["global_id"], "G000052")
+        self.assertEqual(tracklet["event_id"], 1)
+        self.assertTrue(tracklet["has_boxes"])
+        self.assertNotIn("embeddings", response_body.decode())
+        self.assertEqual(response["journeys"][0]["global_id"], "G000052")
+        self.assertEqual(response["journeys"][0]["cameras"], ["overlay-cam"])
+        self.assertEqual(response["journeys"][0]["event_ids"], [tracklet["event_id"]])
+        legacy_tracklet = by_job["overlay-legacy-job"]["tracklets"][0]
+        self.assertFalse(legacy_tracklet["has_boxes"])
+        self.assertEqual(legacy_tracklet["boxes"], [])
+
     def test_write_endpoints_require_admin_and_admin_token_can_write(self):
         test_engine = create_engine(
             "sqlite://",
