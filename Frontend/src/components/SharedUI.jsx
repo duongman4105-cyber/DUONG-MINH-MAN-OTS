@@ -106,16 +106,31 @@ export function Toast({ toast, onUndo, onClose }) {
   );
 }
 
-export function Modal({ title, onClose, wide = false, children }) {
+export function Modal({ title, onClose, wide = false, className = "", children }) {
+  const dialog = useRef(null);
+  // Element that had focus when the dialog opened; focus goes back to it on close.
+  const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
+
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") onClose?.(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  useEffect(() => {
+    const box = dialog.current;
+    if (box && !box.contains(document.activeElement)) box.focus({ preventScroll: true });
+    return () => {
+      if (opener && opener !== document.body && opener.isConnected && typeof opener.focus === "function") {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [opener]);
+
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
-      <section aria-modal="true" className={`modal ${wide ? "modal-wide" : ""}`} role="dialog">
+      <section aria-modal="true" className={["modal", wide && "modal-wide", className].filter(Boolean).join(" ")}
+        ref={dialog} role="dialog" tabIndex={-1} aria-label={typeof title === "string" ? title : undefined}>
         <div className="modal-heading">
           <h2>{title}</h2>
           <button aria-label="Đóng" className="icon-button" onClick={onClose} type="button">
@@ -171,22 +186,20 @@ function ZoomPhoto({ src, alt, download }) {
   );
 }
 
-export function AuthImage({ path, alt = "Ảnh phương tiện", className = "event-thumb", download, zoomable = false }) {
-  const [src, setSrc] = useState("");
-  const [failed, setFailed] = useState(false);
+// Loads a crop through the authenticated API and returns a temporary blob URL.
+export function useAuthImageUrl(path) {
+  const [state, setState] = useState({ src: "", failed: !path });
 
   useEffect(() => {
     if (!path) {
-      setSrc("");
-      setFailed(true);
+      setState({ src: "", failed: true });
       return undefined;
     }
     const cleanName = String(path).replace(/^\/+/, "").replace(/^api\/v1\/crops\//, "");
     const apiPath = `/api/v1/crops/${cleanName.split("/").map(encodeURIComponent).join("/")}`;
     let active = true;
     let blobUrl = "";
-    setFailed(false);
-    setSrc("");
+    setState({ src: "", failed: false });
     getAuthenticatedBlobUrl(apiPath)
       .then((url) => {
         if (!active) {
@@ -194,10 +207,10 @@ export function AuthImage({ path, alt = "Ảnh phương tiện", className = "ev
           return;
         }
         blobUrl = url;
-        setSrc(url);
+        setState({ src: url, failed: false });
       })
       .catch(() => {
-        if (active) setFailed(true);
+        if (active) setState({ src: "", failed: true });
       });
     return () => {
       active = false;
@@ -205,14 +218,20 @@ export function AuthImage({ path, alt = "Ảnh phương tiện", className = "ev
     };
   }, [path]);
 
+  return state;
+}
+
+export function AuthImage({ path, alt = "Ảnh phương tiện", className = "event-thumb", download, zoomable = false }) {
+  const { src, failed } = useAuthImageUrl(path);
+
   if (failed || !src) {
     return (
       <span className={`${className} event-thumb-placeholder`} aria-label={alt}>
-        {download || zoomable ? (failed ? "Không thể tải ảnh." : "Đang tải ảnh…") : <Car size={16} />}
+        {zoomable ? (failed ? "Không thể tải ảnh." : "Đang tải ảnh…") : <Car size={16} />}
       </span>
     );
   }
-  if (download || zoomable) return <ZoomPhoto key={src} src={src} alt={alt} download={download} />;
+  if (zoomable) return <ZoomPhoto key={src} src={src} alt={alt} download={download} />;
   return <img alt={alt} className={className} src={src} />;
 }
 

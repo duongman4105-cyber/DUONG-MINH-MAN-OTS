@@ -530,7 +530,6 @@ export default function App() {
         </div>
 
         <div className="sidebar-scroll-area">
-          <div className="sidebar-label">{isAdmin ? "KHÔNG GIAN LÀM VIỆC (ADMIN)" : "CỔNG TRA CỨU (USER)"}</div>
           <nav className="side-nav">
             {navList.map(({ id, label, icon: Icon, badgeKey }) => {
               const badgeVal = badgeKey === "candidates"

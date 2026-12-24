@@ -8,14 +8,12 @@ import {
 import { AuthImage, EmptyState, ErrorState, VideoModal } from "../components/SharedUI.jsx";
 import { formatClipLabel, formatDate } from "../lib/format.js";
 import { labelColor, labelVehicleType, labelView } from "../lib/labels.js";
+import {
+  SELECTED_BOX_COLOR, buildBoxIndex, drawTrackBox, localTrackKey, parseKeyframeBox, prepareOverlayCanvas,
+  resolveTrackBox, trackColor,
+} from "../lib/trackOverlay.js";
 
 const CAMERA_LIMIT = 4;
-const BOX_COLORS = ["#ec4899", "#22d3ee", "#4ade80", "#fb923c", "#a78bfa", "#f43f5e", "#2dd4bf"];
-
-function localTrackKey(track) {
-  if (!track) return "";
-  return track?.global_id || `tracklet:${track?.tracklet_id ?? "unknown"}`;
-}
 
 function shortGlobalId(globalId) {
   const value = String(globalId || "");
@@ -71,58 +69,6 @@ function edgeLabel(value) {
   }[value] || value || "—";
 }
 
-function trackColor(track) {
-  if (!track) return BOX_COLORS[0];
-  const key = localTrackKey(track);
-  let hash = 0;
-  for (let index = 0; index < key.length; index += 1) {
-    hash = (hash * 31 + key.charCodeAt(index)) | 0;
-  }
-  return BOX_COLORS[Math.abs(hash) % BOX_COLORS.length];
-}
-
-function resolveTrackBox(index, frame) {
-  if (!index?.track || !Array.isArray(index.boxes) || !index.boxes.length) return null;
-  const exact = index.byFrame?.get(frame);
-  if (exact) return { track: index.track, box: exact.box };
-
-  let low = 0;
-  let high = index.boxes.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (index.boxes[middle].frame < frame) low = middle + 1;
-    else high = middle;
-  }
-
-  const previous = index.boxes[low - 1];
-  const next = index.boxes[low];
-  if (previous && next && previous.frame < frame && frame < next.frame
-    && next.frame - previous.frame <= 5) {
-    const ratio = (frame - previous.frame) / (next.frame - previous.frame);
-    return {
-      track: index.track,
-      box: previous.box.map((value, coordinate) =>
-        value + (next.box[coordinate] - value) * ratio),
-    };
-  }
-
-  const nearest = [previous, next]
-    .filter(Boolean)
-    .sort((left, right) => Math.abs(left.frame - frame) - Math.abs(right.frame - frame))[0];
-  return nearest && Math.abs(nearest.frame - frame) <= 2
-    ? { track: index.track, box: nearest.box }
-    : null;
-}
-
-function parseKeyframeBox(value, fallbackFrame) {
-  if (!Array.isArray(value) || value.length < 4) return null;
-  const carriesFrame = value.length >= 5 && Number.isFinite(Number(value[0]));
-  const frame = carriesFrame ? Number(value[0]) : Number(fallbackFrame);
-  const box = (carriesFrame ? value.slice(1, 5) : value.slice(0, 4)).map(Number);
-  if (!Number.isFinite(frame) || !box.every(Number.isFinite)) return null;
-  return { frame: Math.round(frame), box };
-}
-
 function VideoTile({
   job,
   src,
@@ -158,25 +104,10 @@ function VideoTile({
   const width = Number(job.video?.width) || 0;
   const height = Number(job.video?.height) || 0;
   const durationSeconds = videoDurationSeconds(job) || videoElementRef.current?.duration || 0;
-  const boxIndexes = useMemo(() => tracklets.map((track) => {
-    const frameBoxes = Array.isArray(track.boxes) && track.boxes.length
-      ? track.boxes
-        .filter((box) => Array.isArray(box) && box.length >= 5)
-        .map((box) => ({
-          frame: Math.round(Number(box[0])),
-          box: box.slice(1, 5).map(Number),
-        }))
-        .filter((item) => Number.isFinite(item.frame) && item.box.every(Number.isFinite))
-      : [track.first_box, track.last_box, track.best_box]
-        .map((box) => parseKeyframeBox(box, track.best_frame))
-        .filter(Boolean);
-    const boxes = frameBoxes.sort((left, right) => left.frame - right.frame);
-    return {
-      track,
-      boxes,
-      byFrame: new Map(boxes.map((item) => [item.frame, item])),
-    };
-  }).filter((index) => index.boxes.length), [tracklets]);
+  const boxIndexes = useMemo(
+    () => tracklets.map(buildBoxIndex).filter((index) => index.boxes.length),
+    [tracklets],
+  );
   const currentTrackSeconds = videoElementRef.current?.currentTime || 0;
   const hasFrame = videoStartMs != null && masterTimeMs >= videoStartMs
     && masterTimeMs <= videoStartMs + durationSeconds * 1000;
@@ -228,31 +159,11 @@ function VideoTile({
     const video = videoElementRef.current;
     if (!canvas || !video) return;
 
-    const rect = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const canvasWidth = Math.max(1, Math.round(rect.width * dpr));
-    const canvasHeight = Math.max(1, Math.round(rect.height * dpr));
-    if (canvas.width !== canvasWidth || canvas.height !== canvasHeight) {
-      canvas.width = canvasWidth;
-      canvas.height = canvasHeight;
-    }
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    context.clearRect(0, 0, rect.width, rect.height);
+    const prepared = prepareOverlayCanvas(canvas, video.videoWidth || width, video.videoHeight || height);
     activeHitboxes.current = [];
+    if (!prepared?.frame || !hasFrame || !boxIndexes.length) return;
+    const { context, rect, frame } = prepared;
 
-    const naturalW = video.videoWidth || width;
-    const naturalH = video.videoHeight || height;
-    if (!naturalW || !naturalH || !hasFrame || !boxIndexes.length) return;
-
-    const containScale = Math.min(rect.width / naturalW, rect.height / naturalH);
-    const renderW = naturalW * containScale;
-    const renderH = naturalH * containScale;
-    const renderX = (rect.width - renderW) / 2;
-    const renderY = (rect.height - renderH) / 2;
-    const sx = renderW / naturalW;
-    const sy = renderH / naturalH;
     const currentFrame = Math.round(video.currentTime * fps);
     const selectedKey = selectedTrack ? localTrackKey(selectedTrack) : null;
     const items = boxIndexes
@@ -264,73 +175,16 @@ function VideoTile({
         return Number(leftSelected) - Number(rightSelected);
       });
 
-    items.forEach((item) => {
-      if (!item?.track || !Array.isArray(item.box) || item.box.length < 4) return;
-      const { track, box } = item;
-      const [x1, y1, x2, y2] = box;
-      const x = renderX + x1 * sx;
-      const y = renderY + y1 * sy;
-      const boxWidth = (x2 - x1) * sx;
-      const boxHeight = (y2 - y1) * sy;
-      if (boxWidth <= 0 || boxHeight <= 0) return;
+    items.forEach(({ track, box }) => {
       const selected = Boolean(selectedKey && localTrackKey(track) === selectedKey);
       if (!selected && !showAllBoxes) return;
-
-      const color = selected ? "#facc15" : trackColor(track);
-      if (selected) {
-        context.fillStyle = "rgba(250, 204, 21, 0.10)";
-        context.fillRect(x, y, boxWidth, boxHeight);
-        context.save();
-        context.strokeStyle = color;
-        context.lineWidth = 3.5;
-        context.shadowColor = "rgba(0,0,0,0.65)";
-        context.shadowBlur = 4;
-        context.strokeRect(x, y, boxWidth, boxHeight);
-        context.restore();
-
-        const corner = Math.min(12, boxWidth * 0.22, boxHeight * 0.22);
-        context.beginPath();
-        context.moveTo(x, y + corner);
-        context.lineTo(x, y);
-        context.lineTo(x + corner, y);
-        context.moveTo(x + boxWidth - corner, y);
-        context.lineTo(x + boxWidth, y);
-        context.lineTo(x + boxWidth, y + corner);
-        context.moveTo(x, y + boxHeight - corner);
-        context.lineTo(x, y + boxHeight);
-        context.lineTo(x + corner, y + boxHeight);
-        context.moveTo(x + boxWidth - corner, y + boxHeight);
-        context.lineTo(x + boxWidth, y + boxHeight);
-        context.lineTo(x + boxWidth, y + boxHeight - corner);
-        context.strokeStyle = color;
-        context.lineWidth = 3.5;
-        context.stroke();
-      } else {
-        context.strokeStyle = color;
-        context.lineWidth = 1.8;
-        context.strokeRect(x, y, boxWidth, boxHeight);
-      }
-
-      const label = vehicleLabel(track);
-      context.font = `700 ${selected ? 11 : 10}px "Be Vietnam Pro", sans-serif`;
-      const labelHeight = selected ? 17 : 15;
-      const labelWidth = Math.min(rect.width - 8, context.measureText(label).width + 10);
-      const labelX = Math.max(renderX + 2, Math.min(x, renderX + renderW - labelWidth - 2));
-      const labelY = y < renderY + labelHeight + 4
-        ? Math.min(y + 3, renderY + renderH - labelHeight - 2)
-        : y - labelHeight - 2;
-      context.fillStyle = color;
-      context.fillRect(labelX, labelY, labelWidth, labelHeight);
-      context.fillStyle = "#101725";
-      context.fillText(label, labelX + 5, labelY + labelHeight - 4, labelWidth - 8);
-      activeHitboxes.current.push({
-        track,
-        id: track?.global_id || track?.tracklet_id || "",
-        x,
-        y,
-        width: boxWidth,
-        height: boxHeight,
+      const drawn = drawTrackBox(context, rect, frame, box, {
+        color: selected ? SELECTED_BOX_COLOR : trackColor(track),
+        selected,
+        label: vehicleLabel(track),
       });
+      if (!drawn) return;
+      activeHitboxes.current.push({ track, id: track?.global_id || track?.tracklet_id || "", ...drawn });
     });
   };
   drawOverlayRef.current = drawOverlay;

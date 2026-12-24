@@ -1,14 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  Camera,
-  CheckSquare,
-  CloudUpload,
-  Database,
-  FileVideo2,
-  Search,
-} from "lucide-react";
+import { useMemo } from "react";
+import { FileVideo2, Search } from "lucide-react";
 import { AuthImage, EmptyState } from "../components/SharedUI.jsx";
-import { formatCount, formatDate, formatTodayBanner, vietnamShiftTitle } from "../lib/format.js";
+import { formatCount, formatDate } from "../lib/format.js";
 import { labelColor, labelConfidence, labelStatus, labelVehicleType } from "../lib/labels.js";
 
 const RANGE_OPTIONS = [
@@ -17,6 +10,15 @@ const RANGE_OPTIONS = [
   ["30d", "30 ngày qua"],
   ["all", "Tất cả"],
 ];
+
+function countOrDash(value) {
+  if (value == null || value === "" || !Number.isFinite(Number(value))) return "—";
+  return formatCount(value);
+}
+
+function sumBatchField(batches, field) {
+  return batches.reduce((sum, batch) => sum + Number(batch[field] || 0), 0);
+}
 
 export default function MainOverviewPage({
   batches,
@@ -34,28 +36,25 @@ export default function MainOverviewPage({
   onOpenReview,
   onOpenJourney,
 }) {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 60000);
-    return () => window.clearInterval(id);
-  }, []);
-
   const totalCameras = Number(overviewStats?.total_cameras ?? cameras.length);
   const totalEvents = Number(overviewStats?.sightings ?? events.length);
   const pendingCandidates = Number(overviewStats?.pending_candidates ?? 0);
   const totalBatches = Number(overviewStats?.total_batches ?? batches.length);
   const multiCamTracks = tracks;
-  const plateTracksCount = overviewStats?.plated ?? 0;
+  const activeCameras = cameras.filter((c) => c.status === "active").length;
 
-  const totalJobs = Number(overviewStats?.total_jobs ?? batches.reduce((sum, batch) => sum + Number(batch.uploaded_jobs || 0), 0));
-  const completedJobs = Number(overviewStats?.done_jobs ?? batches.reduce((sum, batch) => sum + Number(batch.done_jobs || 0), 0));
-  const pendingJobs = Number(overviewStats?.pending_jobs ?? 0);
-  const processingJobs = Number(overviewStats?.processing_jobs ?? 0);
-  const failedJobs = Number(overviewStats?.failed_jobs ?? 0);
-  const matchStats = useMemo(() => ({
-    done: batches.filter((batch) => batch.match_status === "done").length,
-    matching: batches.filter((batch) => batch.match_status === "matching").length,
-  }), [batches]);
+  const totalJobs = Number(overviewStats?.total_jobs ?? sumBatchField(batches, "uploaded_jobs"));
+  const completedJobs = Number(overviewStats?.done_jobs ?? sumBatchField(batches, "done_jobs"));
+  const failedJobs = Number(overviewStats?.failed_jobs ?? sumBatchField(batches, "failed_jobs"));
+  const runningJobs = overviewStats
+    ? Number(overviewStats.pending_jobs ?? 0) + Number(overviewStats.processing_jobs ?? 0)
+    : 0;
+  const jobSummary = [
+    `${formatCount(totalJobs)} video`,
+    `${formatCount(completedJobs)} xong`,
+    runningJobs > 0 ? `${formatCount(runningJobs)} đang xử lý` : null,
+    failedJobs > 0 ? `${formatCount(failedJobs)} lỗi` : null,
+  ].filter(Boolean).join(" · ");
 
   const hourlyCounts = useMemo(() => {
     const counts = Array(24).fill(0);
@@ -74,36 +73,13 @@ export default function MainOverviewPage({
 
   const maxHourlyCount = Math.max(1, ...hourlyCounts);
   const validEventCount = hourlyCounts.reduce((sum, count) => sum + count, 0);
-  const workflowStages = [
-    {
-      title: "Tiếp nhận video",
-      detail: totalJobs ? `${formatCount(totalJobs)} video đã ghi nhận` : "Chưa có video",
-      state: totalJobs ? "done" : "idle",
-      status: totalJobs ? "Đã nhận" : "Chưa có dữ liệu",
-      icon: CloudUpload,
-    },
-    {
-      title: "Nhận diện & theo dõi",
-      detail: `${formatCount(completedJobs)} hoàn tất · ${formatCount(processingJobs)} đang chạy · ${formatCount(pendingJobs)} chờ${failedJobs ? ` · ${formatCount(failedJobs)} lỗi` : ""}`,
-      state: processingJobs || pendingJobs ? "active" : failedJobs && !completedJobs ? "failed" : completedJobs ? "done" : "idle",
-      status: processingJobs ? "Đang xử lý" : pendingJobs ? "Đang chờ" : failedJobs && !completedJobs ? "Có lỗi" : completedJobs ? "Hoàn tất" : "Chưa có dữ liệu",
-      icon: FileVideo2,
-    },
-    {
-      title: "Ghép đa camera",
-      detail: `${formatCount(matchStats.done)} hoàn tất · ${formatCount(matchStats.matching)} đang ghép · ${formatCount(batches.length)} đợt gần nhất`,
-      state: matchStats.matching ? "active" : matchStats.done ? "done" : "idle",
-      status: matchStats.matching ? "Đang ghép" : matchStats.done ? "Hoàn tất" : "Chưa có dữ liệu",
-      icon: Database,
-    },
-  ];
+  const activeHours = hourlyCounts.filter((count) => count > 0).length;
 
   return (
     <div className="page-stack">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">{formatTodayBanner()} · QUẢN TRỊ VIÊN</span>
-          <h1>{vietnamShiftTitle(now)} · Tổng quan hệ thống</h1>
+          <h1>Tổng quan</h1>
         </div>
         <div className="heading-actions">
           <div aria-label="Khoảng thời gian" className="seg-group" role="group">
@@ -127,19 +103,16 @@ export default function MainOverviewPage({
 
       <section className="metric-grid">
         <article className="metric-card">
-          <div className="metric-icon metric-blue"><Camera size={17} /></div>
-          <div className="metric-label">Camera hoạt động</div>
+          <div className="metric-label">Camera</div>
           <div className="metric-value">{formatCount(totalCameras)}</div>
-          <div className="metric-note">{cameras.filter((c) => c.status === "active").length} trực tuyến · đã đăng ký</div>
+          <div className="metric-note">{formatCount(activeCameras)} đang hoạt động</div>
         </article>
         <article className="metric-card">
-          <div className="metric-icon metric-violet"><Database size={17} /></div>
           <div className="metric-label">Lượt xe &amp; Đợt video</div>
           <div className="metric-value">{formatCount(totalEvents)}</div>
-          <div className="metric-note">{formatCount(overviewStats?.journeys)} lộ trình · {formatCount(totalBatches)} đợt</div>
+          <div className="metric-note">{countOrDash(overviewStats?.journeys)} lộ trình · {formatCount(totalBatches)} đợt</div>
         </article>
         <article className="metric-card">
-          <div className="metric-icon metric-amber"><CheckSquare size={17} /></div>
           <div className="metric-label">Cần duyệt ghép</div>
           <div className="metric-value">{formatCount(pendingCandidates)}</div>
           <div className="metric-note">
@@ -147,24 +120,19 @@ export default function MainOverviewPage({
           </div>
         </article>
         <article className="metric-card">
-          <div className="metric-icon metric-green"><FileVideo2 size={17} /></div>
           <div className="metric-label">Xe qua ≥ 2 camera</div>
-          <div className="metric-value">{formatCount(overviewStats?.multi)}</div>
-          <div className="metric-note">{formatCount(plateTracksCount)} xe có biển số trong dữ liệu hiện tại</div>
+          <div className="metric-value">{countOrDash(overviewStats?.multi)}</div>
+          <div className="metric-note">{countOrDash(overviewStats?.plated)} xe đọc được biển</div>
         </article>
       </section>
 
       <div className="overview-grid">
         <section className="panel">
           <div className="panel-heading">
-            <div>
-              <span className="panel-kicker">QUY TRÌNH 3 BƯỚC</span>
-              <h2>Tạo đợt rồi tải video</h2>
-            </div>
-            <span className="soft-icon"><CloudUpload size={18} /></span>
+            <h2>Tạo đợt rồi tải video</h2>
           </div>
           <div className="overview-actions">
-            <button className="btn pri" onClick={onOpenBatches} type="button">
+            <button className="btn" onClick={onOpenBatches} type="button">
               + Mở trang Đợt video
             </button>
             <button className="btn btn-warn-soft" onClick={onOpenReview} type="button">
@@ -175,11 +143,7 @@ export default function MainOverviewPage({
 
         <section className="panel">
           <div className="panel-heading">
-            <div>
-              <span className="panel-kicker">TÌM KIẾM NHANH</span>
-              <h2>Tìm nhanh biển số</h2>
-            </div>
-            <span className="soft-icon soft-icon-violet"><Search size={18} /></span>
+            <h2>Tìm nhanh biển số</h2>
           </div>
           <form
             className="quick-search"
@@ -202,10 +166,7 @@ export default function MainOverviewPage({
       <div className="overview-grid">
         <section className="panel">
           <div className="panel-heading">
-            <div>
-              <span className="panel-kicker">CẬP NHẬT MỚI NHẤT</span>
-              <h2>Xe đi qua nhiều camera</h2>
-            </div>
+            <h2>Xe đi qua nhiều camera</h2>
             <button className="text-button" onClick={() => onGoSearch("")} type="button">
               Xem tất cả →
             </button>
@@ -270,16 +231,14 @@ export default function MainOverviewPage({
 
         <section className="panel">
           <div className="panel-heading">
-            <div>
-              <span className="panel-kicker">TIẾN ĐỘ XỬ LÝ &amp; CAMERA</span>
-              <h2>Đợt video gần đây</h2>
-            </div>
+            <h2>Đợt video gần đây</h2>
             <button className="text-button" onClick={onOpenBatches} type="button">
               Quản lý →
             </button>
           </div>
           {batches.length ? (
             <div style={{ display: "grid", gap: 8 }}>
+              <p className="panel-desc">{jobSummary}</p>
               {batches.slice(0, 4).map((b) => {
                 const prog = b.uploaded_jobs ? Math.round((b.done_jobs / b.uploaded_jobs) * 100) : 0;
                 return (
@@ -306,56 +265,29 @@ export default function MainOverviewPage({
             />
           )}
 
-          <div className="hourly-events">
-            <div className="hourly-events-heading">
-              <strong>Sự kiện theo giờ</strong>
-              <span>{formatCount(events.length)} bản ghi gần nhất</span>
+          {activeHours >= 3 && (
+            <div className="hourly-events">
+              <div className="hourly-events-heading">
+                <strong>Sự kiện theo giờ</strong>
+                <span>{formatCount(events.length)} bản ghi gần nhất</span>
+              </div>
+              <div aria-label={`Biểu đồ theo giờ từ ${validEventCount} sự kiện`} className="hourly-chart" role="img">
+                {hourlyCounts.map((count, hour) => (
+                  <span
+                    className={`hourly-bar ${count ? "" : "hourly-bar-empty"}`}
+                    key={hour}
+                    style={{ height: `${count ? Math.max(4, (count / maxHourlyCount) * 68) : 0}px` }}
+                    title={`${String(hour).padStart(2, "0")}:00 · ${formatCount(count)} sự kiện`}
+                  />
+                ))}
+              </div>
+              <div aria-hidden="true" className="hourly-axis">
+                <span>00</span><span>06</span><span>12</span><span>18</span><span>23 giờ</span>
+              </div>
             </div>
-            {validEventCount ? (
-              <>
-                <div aria-label={`Biểu đồ theo giờ từ ${validEventCount} sự kiện`} className="hourly-chart" role="img">
-                  {hourlyCounts.map((count, hour) => (
-                    <span
-                      className={`hourly-bar ${count ? "" : "hourly-bar-empty"}`}
-                      key={hour}
-                      style={{ height: `${count ? Math.max(4, (count / maxHourlyCount) * 68) : 0}px` }}
-                      title={`${String(hour).padStart(2, "0")}:00 · ${formatCount(count)} sự kiện`}
-                    />
-                  ))}
-                </div>
-                <div aria-hidden="true" className="hourly-axis">
-                  <span>00</span><span>06</span><span>12</span><span>18</span><span>23 giờ</span>
-                </div>
-              </>
-            ) : (
-              <div className="hourly-empty">Chưa có sự kiện để thống kê trong dữ liệu hiện tại.</div>
-            )}
-          </div>
+          )}
         </section>
       </div>
-
-      <section className="workflow-strip">
-        <div className="workflow-heading">
-          <div>
-            <span className="panel-kicker">TRẠNG THÁI THỰC TẾ</span>
-            <h2>Quy trình phân tích video</h2>
-          </div>
-          <span className="muted-hint">Số liệu từ máy chủ</span>
-        </div>
-        <div className="workflow-steps">
-          {workflowStages.map(({ title, detail, state, status, icon: Icon }, index) => (
-            <article className={`workflow-stage workflow-stage-${state}`} key={title}>
-              <div className="workflow-stage-top">
-                <span className="workflow-stage-number">{String(index + 1).padStart(2, "0")}</span>
-                <Icon size={16} />
-                <span className="workflow-stage-state">{status}</span>
-              </div>
-              <strong>{title}</strong>
-              <span className="workflow-stage-detail">{detail}</span>
-            </article>
-          ))}
-        </div>
-      </section>
     </div>
   );
 }

@@ -385,6 +385,11 @@ function cached(map, key, load) {
   return map.get(key);
 }
 
+// Overlay JSON is large and does not change once a batch is processed: one request per batch per session.
+const batchOverlayCache = new Map();
+export const getBatchVideoOverlaysCached = (batchId) =>
+  cached(batchOverlayCache, batchId, () => getBatchVideoOverlays(batchId));
+
 async function batchMeta(batchId, token) {
   if (!batchListCache) {
     batchListCache = listAllBatches(token).catch((err) => {

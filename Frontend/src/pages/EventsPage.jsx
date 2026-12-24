@@ -290,7 +290,7 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
       )}
       {lightboxEvent && (
         <PhotoViewer events={rows} current={lightboxEvent} onSelect={setLightboxEvent}
-          onJourney={onOpenJourneyByEvent} onClose={() => setLightboxEvent(null)} />
+          onJourney={onOpenJourneyByEvent} onClose={() => setLightboxEvent(null)} isAdmin={isAdmin} />
       )}
     </div>
   );
