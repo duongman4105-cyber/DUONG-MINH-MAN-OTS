@@ -904,41 +904,43 @@ export default function BatchesPage({
 
       {batches.length ? (
         <section className="card table-scroll">
-          <table className="data-table">
+          <table className="data-table stack-table batch-table">
             <thead>
               <tr>
-                <th>Tên đợt / Mã đợt</th>
-                <th>Video</th>
-                <th>Trạng thái</th>
-                <th>Ngày tạo</th>
-                <th>Thao tác</th>
+                <th className="nowrap">Tên đợt / Mã đợt</th>
+                <th className="nowrap">Video</th>
+                <th className="nowrap">Trạng thái</th>
+                <th className="nowrap">Ngày tạo</th>
+                <th className="nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody>
               {batches.map((b) => (
                 <tr key={b.batch_id}>
-                  <td>
+                  <td className="stack-title">
                     <button className="table-link" disabled={locked} onClick={() => openBatchDetail(b.batch_id, true)} type="button">
                       {b.name || b.batch_id}
                     </button>
                     <span className="table-subtext">{b.batch_id}</span>
                   </td>
-                  <td>{b.done_jobs || 0}/{b.uploaded_jobs || 0} (kế hoạch {b.total_jobs || 0})</td>
-                  <td><StatusBadge status={b.match_status} /></td>
-                  <td>{formatDate(b.created_at)}</td>
-                  <td style={{ display: "flex", gap: 6 }}>
-                    <button className="btn btn-sm" disabled={locked} onClick={() => openBatchDetail(b.batch_id, true)} type="button">
-                      {!isBatchSealed(b) && b.uploaded_jobs < b.total_jobs ? "Tải tiếp video" : "Xem tiến độ"}
-                    </button>
-                    <button
-                      aria-label="Xóa đợt"
-                      className="icon-button icon-button-danger"
-                      disabled={locked || b.batch_id === createdBatchId}
-                      onClick={() => handleDeleteBatch(b)}
-                      type="button"
-                    >
-                      <Trash2 size={15} />
-                    </button>
+                  <td data-label="Video">{b.done_jobs || 0}/{b.uploaded_jobs || 0} (kế hoạch {b.total_jobs || 0})</td>
+                  <td data-label="Trạng thái"><StatusBadge status={b.match_status} /></td>
+                  <td data-label="Ngày tạo">{formatDate(b.created_at)}</td>
+                  <td className="stack-actions">
+                    <div className="batch-row-actions">
+                      <button className="btn btn-sm" disabled={locked} onClick={() => openBatchDetail(b.batch_id, true)} type="button">
+                        {!isBatchSealed(b) && b.uploaded_jobs < b.total_jobs ? "Tải tiếp video" : "Xem tiến độ"}
+                      </button>
+                      <button
+                        aria-label="Xóa đợt"
+                        className="icon-button icon-button-danger"
+                        disabled={locked || b.batch_id === createdBatchId}
+                        onClick={() => handleDeleteBatch(b)}
+                        type="button"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -1012,35 +1014,37 @@ export default function BatchesPage({
 
           {selectedBatch.jobs?.length ? (
             <div className="table-scroll">
-              <table className="data-table">
+              <table className="data-table stack-table">
                 <thead>
                   <tr>
-                    <th>Video</th>
-                    <th>Camera</th>
+                    <th className="nowrap">Video</th>
+                    <th className="nowrap">Camera</th>
                     <th>Giờ bắt đầu (+07:00)</th>
-                    <th>Trạng thái</th>
-                    <th>Tiến độ</th>
-                    <th>Lỗi</th>
-                    <th>Thao tác</th>
+                    <th className="nowrap">Trạng thái</th>
+                    <th className="nowrap">Tiến độ</th>
+                    <th className="nowrap">Lỗi</th>
+                    <th className="nowrap">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
                   {selectedBatch.jobs.map((j) => (
                     <tr key={j.job_id}>
-                      <td>
+                      <td className="stack-title">
                         <button className="table-link" onClick={() => onOpenVideo(j.video_id)} type="button">
                           <Video size={13} /> {j.video_id}
                         </button>
                       </td>
-                      <td>{j.camera_id}</td>
-                      <td>
-                        {formatDateTimeSeconds(j.start_time)}
-                        {j.start_time_source === "estimated" && <span className="table-subtext">Giờ ước tính</span>}
+                      <td data-label="Camera">{j.camera_id}</td>
+                      <td data-label="Giờ bắt đầu">
+                        <div>
+                          {formatDateTimeSeconds(j.start_time)}
+                          {j.start_time_source === "estimated" && <span className="table-subtext">Giờ ước tính</span>}
+                        </div>
                       </td>
-                      <td><StatusBadge status={j.status} /></td>
-                      <td>{j.progress ?? 0}%</td>
-                      <td>{j.error_message || "—"}</td>
-                      <td>
+                      <td data-label="Trạng thái"><StatusBadge status={j.status} /></td>
+                      <td data-label="Tiến độ">{j.progress ?? 0}%</td>
+                      <td data-label="Lỗi">{j.error_message || "—"}</td>
+                      <td className="stack-actions">
                         <button className="btn btn-sm" onClick={() => handleInspectJob(j.job_id)} type="button">
                           <RefreshCw size={12} /> Kiểm tra Job
                         </button>

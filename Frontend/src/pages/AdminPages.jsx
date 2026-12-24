@@ -67,7 +67,7 @@ export function ModelsPage() {
       </section>
 
       <section className="card table-scroll">
-        <table className="data-table">
+        <table className="data-table models-table">
           <thead>
             <tr>
               <th>Mô hình</th>
@@ -80,11 +80,11 @@ export function ModelsPage() {
           <tbody>
             {models.map((m) => (
               <tr key={m.id}>
-                <td><strong>{m.name}</strong><span className="table-subtext">{m.file}</span></td>
+                <td className="nowrap"><strong>{m.name}</strong><span className="table-subtext">{m.file}</span></td>
                 <td>{m.classes}</td>
                 <td>{m.metric}</td>
-                <td>{m.when}<span className="table-subtext">{m.by}</span></td>
-                <td>
+                <td className="nowrap">{m.when}<span className="table-subtext">{m.by}</span></td>
+                <td className="nowrap">
                   {m.active ? (
                     <strong style={{ color: "#2874e8" }}>Đang vận hành (Worker)</strong>
                   ) : (
@@ -196,7 +196,7 @@ export function QualityPage() {
     { label: "Ghép camera đúng", value: "32/54", note: "7 cặp sai · engine 0.3.3", percent: 32 / 54 * 100, measure: "Tỷ lệ đúng trên mẫu" },
     { label: "Đọc biển số (OCR)", value: "19/51", note: "12 ảnh rõ nhất · GPU 96 ms", percent: 19 / 51 * 100, measure: "Tỷ lệ đúng trên mẫu" },
     { label: "Nhận màu xe", value: "30/54", note: "CAM1 ban ngày · CAM2/3 thiếu sáng", percent: 30 / 54 * 100, measure: "Tỷ lệ đúng trên mẫu" },
-    { label: "Detection · best.pt", value: "89,6% mAP50", note: "Validation 89,6% · test khó 64,5%", percent: 89.6, measure: "mAP50 · validation" },
+    { label: "Detection · best.pt", value: "89,6%", unit: "mAP50", note: "Validation 89,6% · test khó 64,5%", percent: 89.6, measure: "mAP50 · validation" },
   ];
 
   return (
@@ -214,10 +214,13 @@ export function QualityPage() {
       </div>
 
       <section className="quality-kpi-grid">
-        {kpis.map(({ label, value, note, percent, measure }, index) => (
+        {kpis.map(({ label, value, unit, note, percent, measure }, index) => (
           <article className={`quality-kpi quality-kpi-${index + 1}`} key={label}>
             <span className="quality-kpi-label">{label}</span>
-            <strong className="quality-kpi-value">{value}</strong>
+            <strong className="quality-kpi-value">
+              {value}
+              {unit && <>{" "}<span className="quality-kpi-unit">{unit}</span></>}
+            </strong>
             <div aria-label={`${measure}: ${percent.toFixed(1)}%`} className="quality-meter" role="img">
               <span style={{ width: `${percent}%` }} />
             </div>
@@ -352,18 +355,24 @@ export function UsersPage({ currentUser, onAskConfirm, onNotify }) {
             {loading ? (
               <LoadingSkeleton rows={4} />
             ) : users.length ? (
-              <table className="data-table users-table">
+              <table className="data-table users-table stack-table">
                 <thead>
-                  <tr><th>Tên đăng nhập</th><th>Họ tên</th><th>Vai trò</th><th>Trạng thái</th><th>Thao tác</th></tr>
+                  <tr>
+                    <th className="nowrap">Tên đăng nhập</th>
+                    <th className="nowrap">Họ tên</th>
+                    <th className="nowrap">Vai trò</th>
+                    <th className="nowrap">Trạng thái</th>
+                    <th className="nowrap">Thao tác</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {users.map((u) => (
                     <tr key={u.id}>
-                      <td><strong>{u.username}</strong></td>
-                      <td>{u.full_name || "—"}</td>
-                      <td>{u.role === "admin" ? "Quản trị viên" : "Người dùng"}</td>
-                      <td><StatusBadge status={u.is_active ? "active" : "inactive"} /></td>
-                      <td>
+                      <td className="stack-title"><strong>{u.username}</strong></td>
+                      <td data-label="Họ tên">{u.full_name || "—"}</td>
+                      <td data-label="Vai trò">{u.role === "admin" ? "Quản trị viên" : "Người dùng"}</td>
+                      <td data-label="Trạng thái"><StatusBadge status={u.is_active ? "active" : "inactive"} /></td>
+                      <td className="stack-actions" data-label="Thao tác">
                         {u.id !== currentUser.id ? (
                           <div className="user-row-actions">
                             <select

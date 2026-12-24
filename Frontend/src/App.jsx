@@ -65,26 +65,26 @@ import UserHomePage from "./pages/UserHomePage.jsx";
 import VideosPage from "./pages/VideosPage.jsx";
 
 const ADMIN_NAV = [
-  { id: "main", label: "Tổng quan quản trị", icon: LayoutDashboard },
-  { id: "batches", label: "Quản lý video", icon: FileVideo2 },
-  { id: "search", label: "Truy vết phương tiện", icon: Search },
+  { id: "main", label: "Tổng quan quản trị", short: "Tổng quan", icon: LayoutDashboard },
+  { id: "batches", label: "Quản lý video", short: "Đợt video", icon: FileVideo2 },
+  { id: "search", label: "Truy vết phương tiện", short: "Tìm xe", icon: Search },
   { id: "videos", label: "Xem video", icon: Video },
-  { id: "events", label: "Nhật ký sự kiện", icon: FileText },
+  { id: "events", label: "Nhật ký sự kiện", short: "Nhật ký", icon: FileText },
   { id: "review", label: "Duyệt ghép", icon: CheckSquare, badgeKey: "candidates" },
-  { id: "my-reports", label: "Báo cáo ghép sai", icon: AlertCircle, badgeKey: "reports" },
-  { id: "cameras", label: "Cấu hình Camera & Topology", icon: Camera },
-  { id: "models", label: "Mô hình nhận diện", icon: Cpu },
-  { id: "settings", label: "Cài đặt xử lý", icon: Sliders },
-  { id: "quality", label: "Chất lượng hệ thống", icon: BarChart3 },
-  { id: "users", label: "Quản lý người dùng & Audit", icon: UserPlus },
+  { id: "my-reports", label: "Báo cáo ghép sai", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
+  { id: "cameras", label: "Cấu hình Camera & Topology", short: "Camera", icon: Camera },
+  { id: "models", label: "Mô hình nhận diện", short: "Mô hình", icon: Cpu },
+  { id: "settings", label: "Cài đặt xử lý", short: "Cài đặt", icon: Sliders },
+  { id: "quality", label: "Chất lượng hệ thống", short: "Chất lượng", icon: BarChart3 },
+  { id: "users", label: "Quản lý người dùng & Audit", short: "Người dùng", icon: UserPlus },
 ];
 
 const USER_NAV = [
-  { id: "user-home", label: "Tổng quan tra cứu", icon: LayoutDashboard },
-  { id: "search", label: "Tìm kiếm phương tiện", icon: Search },
+  { id: "user-home", label: "Tổng quan tra cứu", short: "Tổng quan", icon: LayoutDashboard },
+  { id: "search", label: "Tìm kiếm phương tiện", short: "Tìm xe", icon: Search },
   { id: "videos", label: "Xem video", icon: Video },
-  { id: "events", label: "Nhật ký sự kiện", icon: FileText },
-  { id: "my-reports", label: "Báo cáo của tôi", icon: AlertCircle, badgeKey: "reports" },
+  { id: "events", label: "Nhật ký sự kiện", short: "Nhật ký", icon: FileText },
+  { id: "my-reports", label: "Báo cáo của tôi", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
 ];
 
 const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models", "settings", "quality", "users"]);
@@ -510,7 +510,7 @@ export default function App() {
   }
   const isAdmin = user.role === "admin";
   const navList = (isAdmin ? ADMIN_NAV : USER_NAV).filter((item) => extendedApi || item.id !== "my-reports");
-  const currentNav = navList.find((n) => n.id === page) || { label: page === "journey" ? "Hành trình xe" : "Tổng quan" };
+  const currentNav = navList.find((n) => n.id === page) || (page === "journey" ? { label: "Hành trình xe", short: "Hành trình" } : { label: "Tổng quan" });
   const pendingCandidates = Number(overviewStats?.pending_candidates ?? 0);
 
   const notifications = [
@@ -631,16 +631,17 @@ export default function App() {
               <Menu size={19} />
             </button>
             <div className="breadcrumb">
-              <span>G3.10</span>
-              <ArrowRight size={13} />
-              <strong>{currentNav.label}</strong>
+              <span className="crumb-root">G3.10</span>
+              <ArrowRight className="crumb-root" size={13} />
+              <strong className="crumb-full">{currentNav.label}</strong>
+              <strong className="crumb-short">{currentNav.short || currentNav.label}</strong>
             </div>
           </div>
 
           <div className="topbar-actions">
-            <span className="server-state">
+            <span className="server-state" title={apiConnected === false ? "Mất kết nối API" : "Máy chủ trực tuyến"}>
               <span className={`live-dot ${apiConnected === false ? "live-dot-error" : ""}`} />
-              {apiConnected === false ? "Mất kết nối API" : "Máy chủ trực tuyến"}
+              <span className="server-state-text">{apiConnected === false ? "Mất kết nối API" : "Máy chủ trực tuyến"}</span>
             </span>
             {isAdmin && (
               <span

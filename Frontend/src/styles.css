@@ -504,10 +504,10 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .users-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); gap: 14px; align-items: start; }
 .users-table { min-width: 720px; table-layout: fixed; }
 .users-table th, .users-table td { padding: 10px 11px; }
-.users-table th:nth-child(1) { width: 15%; }
-.users-table th:nth-child(2) { width: 20%; }
-.users-table th:nth-child(3) { width: 17%; }
-.users-table th:nth-child(4) { width: 14%; }
+.users-table th:nth-child(1) { width: 19%; }
+.users-table th:nth-child(2) { width: 17%; }
+.users-table th:nth-child(3) { width: 15%; }
+.users-table th:nth-child(4) { width: 15%; }
 .users-table th:nth-child(5) { width: 34%; }
 .users-table td:first-child, .users-table td:nth-child(3), .users-table td:nth-child(4) { white-space: nowrap; }
 .users-table td:last-child { white-space: nowrap; }
@@ -527,7 +527,7 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .user-create-form > .btn { min-height: 38px; }
 
 /* === STATUS, MODALS, TOAST === */
-.status-badge { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 99px; font-size: 12px; font-weight: 700; background: #f0f3f7; color: #475467; }
+.status-badge { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 99px; font-size: 12px; font-weight: 700; background: #f0f3f7; color: #475467; white-space: nowrap; }
 .status-done, .status-active, .status-same { background: #e7f6ec; color: #157347; }
 .status-pending, .status-waiting { background: #fff4e5; color: #b45309; }
 .status-processing, .status-matching { background: #eaf2ff; color: #1d5bd6; }
@@ -822,11 +822,96 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .row-link-cell { display: flex; gap: 6px; align-items: center; }
 .row-link-arrow { flex: none; color: #2874e8; font-size: 20px; font-weight: 700; line-height: 1; }
 
-/* Narrow screens keep only the worker dot; its label stays in title/aria-label. */
-@media (max-width: 640px) {
-  .worker-topbar-state .server-state-text { display: none; }
-}
 
 /* Camera card: delete sits apart from "Cấu hình ROI", at the bottom right. */
 .camera-card-actions { display: flex; align-items: center; gap: 8px; }
 .camera-card-actions .camera-delete { margin-left: auto; }
+
+/* === Shared layout helpers === */
+.nowrap { white-space: nowrap; }
+/* Table link buttons (batch names…) stay left-aligned when they wrap. */
+.table-link { text-align: left; }
+
+/* Tables that become one card per row on phones: give each <td> a data-label. */
+@media (max-width: 700px) {
+  .stack-table thead { display: none; }
+  .stack-table, .stack-table tbody, .stack-table tr, .stack-table td { display: block; width: 100%; }
+  .stack-table tr { padding: 12px 14px; border-bottom: 1px solid #eef1f4; }
+  .stack-table tbody tr:last-child { border-bottom: 0; }
+  .stack-table td { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 4px 0; border: 0; text-align: right; }
+  .stack-table td[data-label]::before { content: attr(data-label); flex: none; color: #748299; font-size: 12px; font-weight: 700; text-align: left; }
+  .stack-table td > * { min-width: 0; }
+  .stack-table td.stack-title { display: block; padding-bottom: 6px; text-align: left; }
+  .stack-table td.stack-actions { justify-content: flex-start; flex-wrap: wrap; padding-top: 8px; text-align: left; }
+  .stack-table td.stack-actions:empty { display: none; }
+  .stack-table .table-subtext { display: block; }
+}
+
+/* Overview: the two workflow buttons share one row and one height; stacked full width when narrow. */
+.overview-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: auto; }
+.overview-actions .btn { width: 100%; justify-content: center; }
+.btn-warn-soft { border-color: #f5c27a; background: #fffaf2; color: #9a5b13; }
+.btn-warn-soft:hover:not(:disabled) { border-color: #eaa94f; background: #fff3e0; color: #8a4f0f; }
+
+/* Camera cards: name on its own line, status badge pinned top-right. */
+.camera-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.camera-card { display: grid; gap: 8px; padding: 14px; }
+.camera-card.selected { border-color: #2874e8; }
+.camera-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.camera-card-head > strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.camera-card-head > .status-badge { flex: none; }
+.camera-card-location { display: flex; align-items: center; gap: 5px; color: #5b6672; font-size: 13px; }
+
+/* Review: batch picker and actions sit on the title row like other pages. */
+.review-page .page-heading { align-items: center; }
+.review-page .heading-actions > select.in { width: min(280px, 100%); }
+.review-page .heading-actions .btn { white-space: nowrap; }
+/* Give Xe A / Xe B room: narrower queue on mid widths, queue above the pair below 1100 px. */
+@media (max-width: 1280px) {
+  .review-layout { grid-template-columns: 270px minmax(0, 1fr); }
+}
+@media (max-width: 1100px) {
+  .review-layout { grid-template-columns: minmax(0, 1fr); }
+  .review-page .heading-actions > select.in { width: 220px; }
+  .review-queue { max-height: min(32vh, 320px); }
+}
+
+/* Topbar on phones: short page title, status as dots only (text stays in title/aria-label). */
+.crumb-short { display: none; }
+@media (max-width: 640px) {
+  .breadcrumb .crumb-root, .breadcrumb .crumb-full { display: none; }
+  .breadcrumb .crumb-short { display: inline; font-size: 15px; white-space: nowrap; }
+  .topbar .server-state-text { display: none; }
+}
+
+/* Chất lượng: main number stays on one line; unit (mAP50) smaller, same line. */
+.quality-kpi-value { white-space: nowrap; overflow-wrap: normal; }
+.quality-kpi-unit { color: #596a84; font-size: .5em; font-weight: 700; }
+
+/* Mô hình: headers on one line; name, date and status use .nowrap; scrolls inside the card when narrow. */
+.models-table { min-width: 700px; }
+.models-table th { white-space: nowrap; }
+
+/* Người dùng on phones: card layout drops the 720px table minimum; actions take the full row. */
+@media (max-width: 700px) {
+  .users-table.stack-table { min-width: 0; }
+  .users-table .stack-actions .user-row-actions { flex: 1; }
+}
+
+/* Nhật ký: filter row wraps cleanly; the Lọc button lines up with the input bottoms. */
+.events-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.events-filter > label { flex: 1 1 150px; min-width: 0; max-width: 100%; }
+.events-filter > .btn { flex: none; align-self: flex-end; }
+/* Camera name keeps a minimum width so it never breaks word by word. */
+.events-cam { display: inline-block; min-width: 88px; }
+/* 701–1280 px: hide the admin Global ID / Đợt column and tighten cell padding. */
+@media (min-width: 701px) and (max-width: 1280px) {
+  .events-table .events-col-admin { display: none; }
+  .events-table th, .events-table td { padding-inline: 8px; }
+}
+
+/* Đợt video: row actions on one line, wrapped in a div so the <td> stays a table cell. */
+.batch-row-actions { display: flex; align-items: center; gap: 6px; }
+@media (max-width: 600px) {
+  .review-page .heading-actions > select.in { width: 100%; }
+}

@@ -597,14 +597,14 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
             action={<button className="btn btn-sm" onClick={() => setSampleBatchId("")} type="button">Hiện tất cả camera</button>}
           />
         ) : visibleCameras.length ? (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 12 }}>
+          <div className="camera-card-grid">
             {visibleCameras.map((c) => (
-              <article className="card" key={c.cam_id} style={{ padding: 14, display: "grid", gap: 8, borderColor: selectedCam === c.cam_id ? "#2874e8" : undefined }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <article className={`card camera-card ${selectedCam === c.cam_id ? "selected" : ""}`} key={c.cam_id}>
+                <div className="camera-card-head">
                   <strong>{c.cam_id} · {c.cam_name}</strong>
                   <StatusBadge status={c.status} />
                 </div>
-                <span style={{ fontSize: 13, color: "#5b6672" }}><Radio size={13} /> {c.location || "Chưa cập nhật"}</span>
+                <span className="camera-card-location"><Radio size={13} /> {c.location || "Chưa cập nhật"}</span>
                 <div className="camera-card-actions">
                   <button className={`btn btn-sm ${selectedCam === c.cam_id ? "pri" : ""}`} onClick={() => setSelectedCam(c.cam_id)} type="button">Cấu hình ROI</button>
                   <button

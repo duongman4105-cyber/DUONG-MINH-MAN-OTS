@@ -163,16 +163,11 @@ export default function MainOverviewPage({
             </div>
             <span className="soft-icon"><CloudUpload size={18} /></span>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: "auto" }}>
-            <button className="btn pri" onClick={onOpenBatches} style={{ flex: "1 1 180px" }} type="button">
+          <div className="overview-actions">
+            <button className="btn pri" onClick={onOpenBatches} type="button">
               + Mở quản lý Batch
             </button>
-            <button
-              className="btn"
-              onClick={onOpenReview}
-              style={{ borderColor: "#f5c27a", background: "#fffaf2", color: "#9a5b13" }}
-              type="button"
-            >
+            <button className="btn btn-warn-soft" onClick={onOpenReview} type="button">
               Duyệt {formatCount(pendingCandidates)} cặp chờ
             </button>
           </div>
