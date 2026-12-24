@@ -348,6 +348,9 @@ def _maybe_trigger_batch_matching(
     return False
 
 
+SINGLE_CAMERA_METHOD = "một camera"
+
+
 def _execute_versioned_matching(
     db: Session,
     batch_id: str,
@@ -463,6 +466,17 @@ def _execute_versioned_matching(
     for vehicle in result["vehicles"]:
         for tracklet_id in vehicle["tracklets"]:
             method_by_tracklet[tracklet_id] = vehicle
+    # Xóa mã xe của lần ghép trước: tracklet không còn trong kết quả không được giữ mã cũ
+    events_by_tracklet = {}
+    for event in (
+        db.query(models.Event)
+        .filter(models.Event.batch_id == batch_id)
+        .order_by(models.Event.timestamp.asc(), models.Event.event_id.asc())
+        .all()
+    ):
+        event.global_id = None
+        event.match_method = None
+        events_by_tracklet.setdefault(event.vehicle_id, []).append(event)
     for tracklet_id, engine_global_id in result["tracklet_to_global"].items():
         vehicle = method_by_tracklet[tracklet_id]
         global_id = f"{batch_id}_{engine_global_id}"
@@ -477,17 +491,41 @@ def _execute_versioned_matching(
                 method=vehicle.get("method"),
             )
         )
-        event = (
-            db.query(models.Event)
-            .filter(
-                models.Event.batch_id == batch_id,
-                models.Event.vehicle_id == tracklet_id,
-            )
-            .first()
-        )
-        if event:
+        for event in events_by_tracklet.get(tracklet_id, []):
             event.global_id = global_id
             event.match_method = vehicle.get("method")
+
+    # Tracklet không đưa vào ghép (đứng yên, quá ngắn): mỗi tracklet là một xe riêng ở một camera
+    unmatched = [
+        tracklet_id
+        for tracklet_id in events_by_tracklet
+        if tracklet_id not in result["tracklet_to_global"]
+    ]
+    vehicles_by_id = {}
+    if unmatched:
+        vehicles_by_id = {
+            vehicle.vehicle_id: vehicle
+            for vehicle in db.query(models.Vehicle)
+            .filter(models.Vehicle.vehicle_id.in_(unmatched))
+            .all()
+        }
+    for number, tracklet_id in enumerate(unmatched, 1):
+        global_id = f"{batch_id}_L{number:06d}"
+        vehicle = vehicles_by_id.get(tracklet_id)
+        db.add(
+            models.MatchRunAssignment(
+                match_run_id=match_run.id,
+                tracklet_id=tracklet_id,
+                global_id=global_id,
+                vehicle_type=vehicle.vehicle_type if vehicle else None,
+                plate_text=vehicle.plate_text if vehicle else None,
+                min_score=None,
+                method=SINGLE_CAMERA_METHOD,
+            )
+        )
+        for event in events_by_tracklet[tracklet_id]:
+            event.global_id = global_id
+            event.match_method = SINGLE_CAMERA_METHOD
 
     for candidate in result["candidates"]:
         db.add(
