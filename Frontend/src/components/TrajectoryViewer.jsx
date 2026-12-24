@@ -39,8 +39,11 @@ function layout(events, cameras, map) {
   return { points, width, height, geographic: false };
 }
 
-function segmentInfo(previous, current, topology) {
+function segmentInfo(previous, current, topology, seenTogether) {
   if (!previous) return "Điểm đầu hành trình";
+  if (previous.cam_id !== current.cam_id && seenTogether?.has(current.cam_id)) {
+    return "Thấy cùng lúc ở " + previous.cam_id + " và " + current.cam_id + " · Hai camera có vùng nhìn chung";
+  }
   const gap = cameraGapSeconds(previous, current);
   if (gap === null) return "Chưa có đủ mốc thời gian";
   const time = gap < 0 ? "Ghi hình trùng " + (-gap).toFixed(1) + " giây" : "Từ lúc rời " + previous.cam_id + " đến lúc vào " + current.cam_id + " mất " + gap.toFixed(1) + " giây";
@@ -51,7 +54,7 @@ function segmentInfo(previous, current, topology) {
   return time + range + warning + (overlap ? " · Hai camera có vùng nhìn chung" : "");
 }
 
-export default function TrajectoryViewer({ events, cameras, topology, index, onSelect }) {
+export default function TrajectoryViewer({ events, cameras, topology, seenTogether, index, onSelect }) {
   const [map, setMap] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [playing, setPlaying] = useState(false);
@@ -82,7 +85,7 @@ export default function TrajectoryViewer({ events, cameras, topology, index, onS
     <div className="field-stack">
       <div className="feature-toolbar">
         <div role="tablist" aria-label="Kiểu sơ đồ" className="feature-toolbar">
-          <button className={!map ? "btn pri btn-sm" : "btn btn-sm"} role="tab" aria-selected={!map} onClick={() => setMap(false)}>Sơ đồ Node (Topology)</button>
+          <button className={!map ? "btn pri btn-sm" : "btn btn-sm"} role="tab" aria-selected={!map} onClick={() => setMap(false)}>Sơ đồ camera</button>
           <button className={map ? "btn pri btn-sm" : "btn btn-sm"} role="tab" aria-selected={map} onClick={() => setMap(true)}>Bản đồ khu vực</button>
         </div>
         <div className="feature-toolbar zoom-controls">
@@ -131,8 +134,8 @@ export default function TrajectoryViewer({ events, cameras, topology, index, onS
       <div className="path-summary" aria-live="polite">
         <strong>{current.cam_name || current.cam_id} · {formatDateTimeSeconds(current.timestamp)}</strong>
         {current.location && <span> · {current.location}</span>}
-        <span className="table-subtext">{segmentInfo(events[index - 1], current, topology)}
-          {topology && " · Topology v" + topology.version}</span>
+        <span className="table-subtext">{segmentInfo(events[index - 1], current, topology, seenTogether)}
+          {topology && " · Phiên bản đường đi v" + topology.version}</span>
       </div>
     </div>
   );

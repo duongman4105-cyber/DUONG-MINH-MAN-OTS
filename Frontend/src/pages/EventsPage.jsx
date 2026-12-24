@@ -10,6 +10,13 @@ const PAGE_SIZE = 25;
 const MAX_ADMIN_EXPORT_ROWS = 10000;
 const MAX_USER_EXPORT_ROWS = 500;
 
+// Split "dd/MM/yyyy HH:mm" into [time, date] so the cell shows two short lines.
+function splitDateTime(value) {
+  const text = formatDate(value);
+  const cut = text.lastIndexOf(" ");
+  return cut > 0 ? [text.slice(cut + 1), text.slice(0, cut)] : [text, ""];
+}
+
 export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByEvent, onNotify }) {
   const [plate, setPlate] = useState("");
   const [gallery, setGallery] = useState(false);
@@ -122,7 +129,7 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
 
       <section className="card" style={{ padding: 16 }}>
         <form
-          className="filter-row"
+          className="events-filter"
           onSubmit={(e) => {
             e.preventDefault();
             if (page === 0) fetchPage();
@@ -194,25 +201,25 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
               ))}
             </div>
           ) : (
-            <table className="data-table">
+            <table className="data-table stack-table events-table">
               <thead>
                 <tr>
-                  <th>Ảnh xe</th>
-                  <th>Thời gian</th>
-                  <th>Camera</th>
-                  <th>Biển số</th>
-                  <th>Loại &amp; Màu</th>
-                  {isAdmin && <th>Global ID / Đợt</th>}
-                  <th>Độ tin cậy</th>
+                  <th className="nowrap">Ảnh xe</th>
+                  <th className="nowrap">Thời gian</th>
+                  <th className="nowrap">Camera</th>
+                  <th className="nowrap">Biển số</th>
+                  <th className="nowrap">Loại &amp; Màu</th>
+                  <th className="nowrap">Độ tin cậy</th>
                   <th />
                 </tr>
               </thead>
               <tbody>
                 {rows.map((ev) => {
                   const conf = labelConfidence(ev.confidence_score, isAdmin);
+                  const [timeText, dateText] = splitDateTime(ev.timestamp);
                   return (
                     <tr key={ev.event_id}>
-                      <td>
+                      <td className="stack-title">
                         {ev.image_path ? (
                           <button
                             aria-label={`Phóng to ảnh xe tại ${ev.cam_id}`}
@@ -225,28 +232,30 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
                           </button>
                         ) : <AuthImage className="mini-crop" path={ev.image_path} />}
                       </td>
-                      <td>{formatDate(ev.timestamp)}</td>
-                      <td><strong>{ev.cam_name || ev.cam_id}</strong></td>
-                      <td><span className="plate-chip">{ev.plate_text || "Chưa đọc"}</span></td>
-                      <td>
-                        <strong>{labelVehicleType(ev.vehicle_type)}</strong>
-                        <span className="table-subtext">{labelColor(ev.color)}</span>
+                      <td data-label="Thời gian">
+                        <div>
+                          <strong className="nowrap">{timeText}</strong>
+                          {dateText && <span className="table-subtext nowrap">{dateText}</span>}
+                        </div>
                       </td>
-                      {isAdmin && (
-                        <td>
-                          <strong>{ev.global_id || ev.vehicle_id || "—"}</strong>
-                          <span className="table-subtext">{ev.batch_id || "—"}</span>
-                        </td>
-                      )}
-                      <td>
-                        <span style={{ color: conf.tone === "ok" ? "#157347" : "#b45309", fontWeight: 700 }}>
-                          {ev.confidence_score != null ? `${Math.round(ev.confidence_score * 100)}% · ${conf.text}` : conf.text}
+                      <td data-label="Camera"><strong className="events-cam">{ev.cam_name || ev.cam_id}</strong></td>
+                      <td data-label="Biển số"><span className="plate-chip nowrap">{ev.plate_text || "Chưa đọc"}</span></td>
+                      <td data-label="Loại & Màu">
+                        <div>
+                          <strong className="nowrap">{labelVehicleType(ev.vehicle_type)}</strong>
+                          <span className="table-subtext nowrap">{labelColor(ev.color)}</span>
+                        </div>
+                      </td>
+                      <td data-label="Độ tin cậy">
+                        <span className="nowrap" style={{ color: conf.tone === "ok" ? "#157347" : "#b45309", fontWeight: 700 }}>
+                          {conf.text}
                         </span>
                       </td>
-                      <td>
+                      <td className="stack-actions">
                         <button
                           className="btn btn-sm"
                           onClick={() => onOpenJourneyByEvent(ev)}
+                          title={isAdmin && (ev.global_id || ev.vehicle_id) ? `Mã xe ${ev.global_id || ev.vehicle_id}` : undefined}
                           type="button"
                         >
                           Hành trình
@@ -281,7 +290,7 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
       )}
       {lightboxEvent && (
         <PhotoViewer events={rows} current={lightboxEvent} onSelect={setLightboxEvent}
-          onJourney={onOpenJourneyByEvent} onClose={() => setLightboxEvent(null)} />
+          onJourney={onOpenJourneyByEvent} onClose={() => setLightboxEvent(null)} isAdmin={isAdmin} />
       )}
     </div>
   );

@@ -26,7 +26,8 @@ import {
   isValidHmsTime,
   parseDateInputVn,
 } from "../lib/format.js";
-import { labelView } from "../lib/labels.js";
+import { labelStatus, labelView } from "../lib/labels.js";
+import { FALLBACK_SITE, knownSites } from "../lib/sites.js";
 
 import ResumeBatch, { MAX_FILE_BYTES } from "../components/ResumeBatch.jsx";
 import MatchRunHistory from "../components/MatchRunHistory.jsx";
@@ -103,7 +104,13 @@ export default function BatchesPage({
 }) {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [batchName, setBatchName] = useState("");
-  const [siteId, setSiteId] = useState("SITE_01");
+  const sites = useMemo(() => knownSites(batches, cameras), [batches, cameras]);
+  const siteTouched = useRef(false);
+  const [siteId, setSiteId] = useState(() => sites[0] || FALLBACK_SITE);
+  useEffect(() => {
+    // Follow the most recently used site until the admin types one.
+    if (!siteTouched.current && sites[0]) setSiteId(sites[0]);
+  }, [sites]);
   const [topologyRoutes, setTopologyRoutes] = useState([]);
   const [overlapPairs, setOverlapPairs] = useState([]);
   const [topologySaving, setTopologySaving] = useState(false);
@@ -380,7 +387,7 @@ export default function BatchesPage({
     const row = rows.find((item) => item.id === roiRowId);
     if (!row || !roiVideoDims || !row.cameraId.trim()) return;
     if (roiDraftPoints.length > 0 && roiDraftPoints.length < 3) {
-      onNotify("ROI cần ít nhất 3 đỉnh hoặc xóa toàn bộ điểm để dùng toàn khung.", true);
+      onNotify("Vùng theo dõi cần ít nhất 3 đỉnh, hoặc xóa hết điểm để dùng toàn khung.", true);
       return;
     }
     try {
@@ -388,7 +395,7 @@ export default function BatchesPage({
         await createCamera({
           cam_id: row.cameraId.trim(),
           cam_name: row.cameraId.trim(),
-          location: "Tạo từ cấu hình ROI trong đợt video",
+          location: "Tạo từ vùng theo dõi trong đợt video",
         });
       }
       await createCameraConfig(row.cameraId.trim(), {
@@ -406,7 +413,7 @@ export default function BatchesPage({
       updateRow(row.id, { localRoi: roiDraftPoints, localView: roiViewDraft });
       setRoiRowId(null);
       setPreviewRowId(null);
-      onNotify(`Đã lưu ROI và hướng nhìn cho ${row.cameraId}.`);
+      onNotify(`Đã lưu vùng theo dõi và hướng nhìn cho ${row.cameraId}.`);
       await onRefreshGlobal();
     } catch (error) {
       onNotify(error.message, true);
@@ -446,7 +453,7 @@ export default function BatchesPage({
     if (rows.some((row) => row.duplicateOtherBatches?.length)) {
       warnings.push("Có video đã được tải ở đợt khác; sẽ yêu cầu xác nhận trước khi nạp lại.");
     }
-    if (!siteId.trim()) errors.push("Cần nhập Site ID cho sơ đồ đường.");
+    if (!siteId.trim()) errors.push("Cần nhập mã khu vực cho sơ đồ đường.");
     if (topologyRoutes.some((route) => !route.from || !route.to || route.from === route.to
       || !Number.isFinite(Number(route.min_s)) || !Number.isFinite(Number(route.max_s))
       || Number(route.min_s) > Number(route.max_s))) {
@@ -468,8 +475,8 @@ export default function BatchesPage({
       const roi = cameraConfigsMap[id]?.roi;
       return !Array.isArray(roi) || roi.length < 3;
     });
-    if (missingRoi.length) warnings.push(`Chưa vẽ ROI cho: ${[...new Set(missingRoi)].join(", ")}.`);
-    if (siteHasTopology === false && rows.length > 1) warnings.push(`Site "${siteId.trim()}" chưa có Topology.`);
+    if (missingRoi.length) warnings.push(`Chưa vẽ vùng theo dõi cho: ${[...new Set(missingRoi)].join(", ")}.`);
+    if (siteHasTopology === false && rows.length > 1) warnings.push(`Khu vực "${siteId.trim()}" chưa có đường đi giữa các camera.`);
     return { errors, warnings, isValid: errors.length === 0 };
   }, [rows, cameraConfigsMap, siteHasTopology, siteId, topologyRoutes, settingsDraft]);
 
@@ -484,7 +491,7 @@ export default function BatchesPage({
       return;
     }
     onSaveMatchSettings?.(settingsDraft);
-    onNotify("Đã lưu thông số ghép. Các giá trị này được dùng khi chạy ghép Batch.");
+    onNotify("Đã lưu thông số ghép. Các giá trị này được dùng khi chạy ghép đa camera.");
   }
 
   function confirmDuplicateUpload(body) {
@@ -740,10 +747,10 @@ export default function BatchesPage({
                       <tr>
                         <th>Video</th>
                         <th>Mã camera</th>
-                        <th>Giờ frame đầu</th>
+                        <th>Giờ khung hình đầu</th>
                         <th>Nguồn giờ</th>
                         <th>Trạng thái</th>
-                        <th>Hướng nhìn / ROI</th>
+                        <th>Hướng nhìn &amp; vùng theo dõi</th>
                         <th>Thao tác</th>
                       </tr>
                     </thead>
@@ -783,13 +790,13 @@ export default function BatchesPage({
                                 </span>
                               <span className={`cam-cfg-chip ${Array.isArray(cameraConfigsMap[r.cameraId.trim()]?.roi) && cameraConfigsMap[r.cameraId.trim()].roi.length >= 3 ? "ok" : "warn"}`}>
                                 {Array.isArray(cameraConfigsMap[r.cameraId.trim()]?.roi) && cameraConfigsMap[r.cameraId.trim()].roi.length >= 3
-                                  ? `ROI v${cameraConfigsMap[r.cameraId.trim()].version}`
-                                    : "Chưa vẽ ROI"}
+                                  ? `Vùng theo dõi v${cameraConfigsMap[r.cameraId.trim()].version}`
+                                    : "Chưa vẽ vùng theo dõi"}
                                 </span>
                               </div>
                             )}
                           </td>
-                          <td data-label="Giờ frame đầu">
+                          <td data-label="Giờ khung hình đầu">
                             <div className="datetime-sec-group">
                               <DateInput
                                 className="datetime-date-in"
@@ -830,10 +837,10 @@ export default function BatchesPage({
                                 : r.status === "uploading" ? <span className="status-badge status-processing">Đang tải {r.progress}%</span>
                                   : <span className="muted-hint">Sẵn sàng</span>}
                           </td>
-                          <td data-label="Hướng nhìn / ROI">
+                          <td data-label="Hướng nhìn & vùng theo dõi">
                             <span className="cam-cfg-chip">{labelView(r.localView || cameraConfigsMap[r.cameraId.trim()]?.view)}</span>
                             <button className="btn btn-sm batch-roi-button" disabled={busy || r.status === "done"} onClick={() => openLocalRoi(r)} type="button">
-                              {r.localRoi?.length ? `ROI: ${r.localRoi.length} điểm` : "Vẽ ROI"}
+                              {r.localRoi?.length ? `Vùng theo dõi: ${r.localRoi.length} điểm` : "Vẽ vùng theo dõi"}
                             </button>
                           </td>
                           <td data-label="Thao tác">
@@ -865,8 +872,17 @@ export default function BatchesPage({
               <h3>Sơ đồ đường</h3>
               <div className="batch-topology-actions">
                 <label className="batch-site-field">
-                  <span className="lbl">Site ID</span>
-                  <input className="in" onChange={(e) => setSiteId(e.target.value)} value={siteId} />
+                  <span className="lbl">Mã khu vực</span>
+                  <input
+                    className="in"
+                    list="batch-site-options"
+                    onChange={(e) => { siteTouched.current = true; setSiteId(e.target.value); }}
+                    placeholder="Chọn hoặc gõ site"
+                    value={siteId}
+                  />
+                  <datalist id="batch-site-options">
+                    {sites.map((site) => <option key={site} value={site} />)}
+                  </datalist>
                 </label>
                 <button className="btn btn-sm" disabled={cameras.length < 2} onClick={addTopologyRoute} type="button"><Plus size={13} /> Thêm đường</button>
                 <button className="btn pri btn-sm" disabled={topologySaving || !siteId.trim()} onClick={async () => {
@@ -915,7 +931,7 @@ export default function BatchesPage({
             <div className="batch-section-heading"><h3>Thông số</h3></div>
             <div className="batch-settings-grid">
               <label><span className="lbl">Khoảng lệch tối đa (giây)</span><input className="in" max="600" min="1" onChange={(e) => setSettingsDraft((current) => ({ ...current, max_gap_s: Number(e.target.value) }))} type="number" value={settingsDraft.max_gap_s} /></label>
-              <label><span className="lbl">Loại xe khi ghép</span><select className="in" onChange={(e) => setSettingsDraft((current) => ({ ...current, type_mode: e.target.value }))} value={settingsDraft.type_mode}><option value="coarse">2 bánh / 4 bánh (Coarse)</option><option value="strict">Khớp chính xác loại</option><option value="off">Tắt lọc loại xe</option></select></label>
+              <label><span className="lbl">Loại xe khi ghép</span><select className="in" onChange={(e) => setSettingsDraft((current) => ({ ...current, type_mode: e.target.value }))} value={settingsDraft.type_mode}><option value="coarse">Chỉ phân biệt 2 bánh và 4 bánh</option><option value="strict">Khớp chính xác loại</option><option value="off">Tắt lọc loại xe</option></select></label>
               <label><span className="lbl">Cùng hướng · Tự ghép</span><input className="in" max="1" min="0" onChange={(e) => setSettingsDraft((current) => ({ ...current, same_view_thr_auto: Number(e.target.value) }))} step="0.01" type="number" value={settingsDraft.same_view_thr_auto} /></label>
               <label><span className="lbl">Cùng hướng · Ứng viên</span><input className="in" max="1" min="0" onChange={(e) => setSettingsDraft((current) => ({ ...current, same_view_thr_candidate: Number(e.target.value) }))} step="0.01" type="number" value={settingsDraft.same_view_thr_candidate} /></label>
               <label><span className="lbl">Khác hướng · Tự ghép</span><input className="in" max="1" min="0" onChange={(e) => setSettingsDraft((current) => ({ ...current, cross_view_thr_auto: Number(e.target.value) }))} step="0.01" type="number" value={settingsDraft.cross_view_thr_auto} /></label>
@@ -924,12 +940,12 @@ export default function BatchesPage({
             <details className="batch-advanced-settings">
               <summary>Nâng cao</summary>
               <div className="batch-settings-grid">
-                <label><span className="lbl">Chế độ ghép</span><select className="in" onChange={(e) => setSettingsDraft((current) => ({ ...current, mode: e.target.value }))} value={settingsDraft.mode}><option value="hybrid">Hybrid</option><option value="single">Single</option></select></label>
-                <label className="cam-check-item"><input checked={Boolean(settingsDraft.mutual_enabled)} onChange={(e) => setSettingsDraft((current) => ({ ...current, mutual_enabled: e.target.checked }))} type="checkbox" /><span>Bật luật Chọn nhau (Mutual)</span></label>
+                <label><span className="lbl">Chế độ ghép</span><select className="in" onChange={(e) => setSettingsDraft((current) => ({ ...current, mode: e.target.value }))} value={settingsDraft.mode}><option value="hybrid">Kết hợp 2 mô hình (khuyên dùng)</option><option value="single">Chỉ dùng 1 mô hình</option></select></label>
+                <label className="cam-check-item"><input checked={Boolean(settingsDraft.mutual_enabled)} onChange={(e) => setSettingsDraft((current) => ({ ...current, mutual_enabled: e.target.checked }))} type="checkbox" /><span>Chỉ ghép khi hai xe chọn nhau</span></label>
                 <label className="cam-check-item"><input checked={Boolean(settingsDraft.plate_enabled)} onChange={(e) => setSettingsDraft((current) => ({ ...current, plate_enabled: e.target.checked }))} type="checkbox" /><span>Ưu tiên ghép bằng biển số</span></label>
               </div>
             </details>
-            <div className="batch-readonly-settings"><strong><LockKeyhole size={14} /> Thông số AI Worker (chỉ đọc)</strong><span>Model nhận diện · Model Re-ID · imgsz 960 · conf 0.1 · Chỉ chạy N giây đầu · Đọc biển số ≥ 40 px · Màu xe · Re-ID · Vẽ video kết quả · OCR chạy trên GPU. Các giá trị này do Worker quản lý cố định.</span></div>
+            <div className="batch-readonly-settings"><strong><LockKeyhole size={14} /> Thông số máy xử lý (chỉ đọc)</strong><span>Model nhận diện · Model Re-ID · imgsz 960 · conf 0.1 · Chỉ chạy N giây đầu · Đọc biển số ≥ 40 px · Màu xe · Re-ID · Vẽ video kết quả · OCR chạy trên GPU. Các giá trị này do máy xử lý giữ cố định.</span></div>
             <button className="btn btn-sm" onClick={saveBatchMatchSettings} type="button">Lưu thông số ghép</button>
           </section>
 
@@ -943,7 +959,7 @@ export default function BatchesPage({
               )}
               <div className="table-scroll">
                 <table className="data-table batch-review-table">
-                  <thead><tr><th>Video</th><th>Camera</th><th>Hướng nhìn &amp; ROI</th><th>Giờ bắt đầu (+07:00)</th><th>Nguồn giờ</th><th>Thao tác</th></tr></thead>
+                  <thead><tr><th>Video</th><th>Camera</th><th>Hướng nhìn &amp; vùng theo dõi</th><th>Giờ bắt đầu (+07:00)</th><th>Nguồn giờ</th><th>Thao tác</th></tr></thead>
                   <tbody>{rows.map((row) => {
                     const config = cameraConfigsMap[row.cameraId];
                     return (
@@ -957,7 +973,7 @@ export default function BatchesPage({
                           )}
                         </td>
                         <td>{row.cameraId.trim() || "Chưa gán"}</td>
-                        <td>{labelView(config?.view)}<span className="table-subtext">{Array.isArray(config?.roi) && config.roi.length >= 3 ? `ROI v${config.version}` : "Toàn khung"}</span></td>
+                        <td>{labelView(config?.view)}<span className="table-subtext">{Array.isArray(config?.roi) && config.roi.length >= 3 ? `Vùng theo dõi v${config.version}` : "Toàn khung"}</span></td>
                         <td>{row.startDateText ?? formatDateOnly(row.startDate)} {row.startTime}</td>
                         <td>{row.source === "clock_on_frame" ? "Đồng hồ trên hình" : "Tự ước lượng"}</td>
                         <td><button className="btn btn-sm" onClick={() => setPreviewRowId(row.id)} type="button"><Eye size={13} /> Xem thử</button></td>
@@ -1007,41 +1023,43 @@ export default function BatchesPage({
 
       {batches.length ? (
         <section className="card table-scroll">
-          <table className="data-table">
+          <table className="data-table stack-table batch-table">
             <thead>
               <tr>
-                <th>Tên đợt / Mã đợt</th>
-                <th>Video</th>
-                <th>Trạng thái</th>
-                <th>Ngày tạo</th>
-                <th>Thao tác</th>
+                <th className="nowrap">Tên đợt / Mã đợt</th>
+                <th className="nowrap">Video</th>
+                <th className="nowrap">Trạng thái</th>
+                <th className="nowrap">Ngày tạo</th>
+                <th className="nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody>
               {batches.map((b) => (
                 <tr key={b.batch_id}>
-                  <td>
+                  <td className="stack-title">
                     <button className="table-link" disabled={locked} onClick={() => openBatchDetail(b.batch_id, true)} type="button">
                       {b.name || b.batch_id}
                     </button>
                     <span className="table-subtext">{b.batch_id}</span>
                   </td>
-                  <td>{b.done_jobs || 0}/{b.uploaded_jobs || 0} (kế hoạch {b.total_jobs || 0})</td>
-                  <td><StatusBadge status={b.match_status} /></td>
-                  <td>{formatDate(b.created_at)}</td>
-                  <td style={{ display: "flex", gap: 6 }}>
-                    <button className="btn btn-sm" disabled={locked} onClick={() => openBatchDetail(b.batch_id, true)} type="button">
-                      {!isBatchSealed(b) && b.uploaded_jobs < b.total_jobs ? "Tải tiếp video" : "Xem tiến độ"}
-                    </button>
-                    <button
-                      aria-label="Xóa đợt"
-                      className="icon-button icon-button-danger"
-                      disabled={locked || b.batch_id === createdBatchId}
-                      onClick={() => handleDeleteBatch(b)}
-                      type="button"
-                    >
-                      <Trash2 size={15} />
-                    </button>
+                  <td data-label="Video">{b.done_jobs || 0}/{b.uploaded_jobs || 0} (kế hoạch {b.total_jobs || 0})</td>
+                  <td data-label="Trạng thái"><StatusBadge status={b.match_status} /></td>
+                  <td data-label="Ngày tạo">{formatDate(b.created_at)}</td>
+                  <td className="stack-actions">
+                    <div className="batch-row-actions">
+                      <button className="btn btn-sm" disabled={locked} onClick={() => openBatchDetail(b.batch_id, true)} type="button">
+                        {!isBatchSealed(b) && b.uploaded_jobs < b.total_jobs ? "Tải tiếp video" : "Xem tiến độ"}
+                      </button>
+                      <button
+                        aria-label="Xóa đợt"
+                        className="icon-button icon-button-danger"
+                        disabled={locked || b.batch_id === createdBatchId}
+                        onClick={() => handleDeleteBatch(b)}
+                        type="button"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -1067,7 +1085,7 @@ export default function BatchesPage({
                   onClick={handleSealSelectedBatch}
                   type="button"
                 >
-                  <Check size={13} /> {sealing ? "Đang chốt…" : "Chốt đợt (Seal)"}
+                  <Check size={13} /> {sealing ? "Đang chốt…" : "Chốt đợt"}
                 </button>
               )}
               <button
@@ -1108,45 +1126,47 @@ export default function BatchesPage({
               <AlertTriangle size={15} />
               <span>
                 {selectedBatch.jobs?.some((job) => job.start_time_source === "estimated") ? "Có video dùng giờ ước lượng. " : ""}
-                {!selectedBatch.topology_version_id ? "Đợt chưa gắn phiên bản Topology." : ""}
+                {!selectedBatch.topology_version_id ? "Đợt chưa gắn phiên bản đường đi giữa các camera." : ""}
               </span>
             </div>
           )}
 
           {selectedBatch.jobs?.length ? (
             <div className="table-scroll">
-              <table className="data-table">
+              <table className="data-table stack-table">
                 <thead>
                   <tr>
-                    <th>Video</th>
-                    <th>Camera</th>
+                    <th className="nowrap">Video</th>
+                    <th className="nowrap">Camera</th>
                     <th>Giờ bắt đầu (+07:00)</th>
-                    <th>Trạng thái</th>
-                    <th>Tiến độ</th>
-                    <th>Lỗi</th>
-                    <th>Thao tác</th>
+                    <th className="nowrap">Trạng thái</th>
+                    <th className="nowrap">Tiến độ</th>
+                    <th className="nowrap">Lỗi</th>
+                    <th className="nowrap">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
                   {selectedBatch.jobs.map((j) => (
                     <tr key={j.job_id}>
-                      <td>
+                      <td className="stack-title">
                         <button className="table-link" onClick={() => onOpenVideo(j.video_id)} title={j.video_id} type="button">
                           <Video size={13} /> {j.original_filename || j.video_id}
                         </button>
                         {j.original_filename && <span className="table-subtext">{j.video_id}</span>}
                       </td>
-                      <td>{j.camera_id}</td>
-                      <td>
-                        {formatDateTimeSeconds(j.start_time)}
-                        {j.start_time_source === "estimated" && <span className="table-subtext">Giờ ước tính</span>}
+                      <td data-label="Camera">{j.camera_id}</td>
+                      <td data-label="Giờ bắt đầu">
+                        <div>
+                          {formatDateTimeSeconds(j.start_time)}
+                          {j.start_time_source === "estimated" && <span className="table-subtext">Giờ ước tính</span>}
+                        </div>
                       </td>
-                      <td><StatusBadge status={j.status} /></td>
-                      <td>{j.progress ?? 0}%</td>
-                      <td>{j.error_message || "—"}</td>
-                      <td>
+                      <td data-label="Trạng thái"><StatusBadge status={j.status} /></td>
+                      <td data-label="Tiến độ">{j.progress ?? 0}%</td>
+                      <td data-label="Lỗi">{j.error_message || "—"}</td>
+                      <td className="stack-actions">
                         <button className="btn btn-sm" onClick={() => handleInspectJob(j.job_id)} type="button">
-                          <RefreshCw size={12} /> Kiểm tra Job
+                          <RefreshCw size={12} /> Kiểm tra video
                         </button>
                       </td>
                     </tr>
@@ -1162,7 +1182,7 @@ export default function BatchesPage({
             <div className="inline-ok">
               <CheckCircle2 size={15} />
               <span>
-                Job <b>{inspectedJob.job_id}</b> ({inspectedJob.camera_id}): trạng thái <b>{inspectedJob.status}</b> · {inspectedJob.progress ?? 0}%
+                Video <b>{inspectedJob.job_id}</b> ({inspectedJob.camera_id}): trạng thái <b>{labelStatus(inspectedJob.status)}</b> · {inspectedJob.progress ?? 0}%
               </span>
             </div>
           )}
@@ -1225,7 +1245,7 @@ export default function BatchesPage({
             </div>
             {roiRowId === previewRow.id && (
               <div className="inline-warn">
-                Vẽ ROI trên frame đầu: bấm chuột trái để thêm đỉnh, chuột phải để bỏ đỉnh cuối ({roiDraftPoints.length} điểm).
+                Vẽ vùng theo dõi trên khung hình đầu: bấm chuột trái để thêm đỉnh, chuột phải để bỏ đỉnh cuối ({roiDraftPoints.length} điểm).
               </div>
             )}
             <div className="preview-edit-bar">
@@ -1255,7 +1275,7 @@ export default function BatchesPage({
                 />
               </label>
               <label>
-                <span className="lbl">Giờ:Phút:Giây (frame đầu)</span>
+                <span className="lbl">Giờ:Phút:Giây (khung hình đầu)</span>
                 <input
                   className={`in datetime-hms-in ${isValidHmsTime(previewRow.startTime) ? "" : "in-error"}`}
                   disabled={busy || previewRow.status === "done"}
@@ -1276,8 +1296,8 @@ export default function BatchesPage({
                   </label>
                   <div className="batch-roi-edit-actions">
                     <button className="btn btn-sm" disabled={!roiDraftPoints.length} onClick={() => setRoiDraftPoints((points) => points.slice(0, -1))} type="button">Bỏ điểm cuối</button>
-                    <button className="btn btn-sm" onClick={() => setRoiDraftPoints([])} type="button">Xóa ROI</button>
-                    <button className="btn pri btn-sm" disabled={!roiVideoDims || (roiDraftPoints.length > 0 && roiDraftPoints.length < 3)} onClick={saveLocalRoiToCamera} type="button">Lưu ROI vào camera</button>
+                    <button className="btn btn-sm" onClick={() => setRoiDraftPoints([])} type="button">Xóa vùng theo dõi</button>
+                    <button className="btn pri btn-sm" disabled={!roiVideoDims || (roiDraftPoints.length > 0 && roiDraftPoints.length < 3)} onClick={saveLocalRoiToCamera} type="button">Lưu vùng theo dõi vào camera</button>
                   </div>
                 </>
               )}

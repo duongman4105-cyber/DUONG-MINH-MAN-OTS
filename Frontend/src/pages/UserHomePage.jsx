@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, FileText, MapPin, Search } from "lucide-react";
+import { ArrowRight, FileText, Search } from "lucide-react";
 import { AuthImage, EmptyState } from "../components/SharedUI.jsx";
 import { formatCount, formatDate } from "../lib/format.js";
 import { labelColor, labelConfidence, labelVehicleType } from "../lib/labels.js";
@@ -9,6 +9,18 @@ const RANGE_OPTIONS = [
   ["30d", "30 ngày qua"],
   ["all", "Tất cả"],
 ];
+
+function countOrDash(value) {
+  if (value == null || value === "" || !Number.isFinite(Number(value))) return "—";
+  return formatCount(value);
+}
+
+function shareOf(part, total) {
+  const p = Number(part);
+  const t = Number(total);
+  if (part == null || total == null || !Number.isFinite(p) || !Number.isFinite(t) || t <= 0) return "—";
+  return `${Math.round((p / t) * 100)}%`;
+}
 
 export default function UserHomePage({
   tracks,
@@ -23,14 +35,14 @@ export default function UserHomePage({
   onOpenReports,
 }) {
   const multiTracks = tracks;
-  const plateCount = overviewStats?.plated ?? 0;
+  const journeys = overviewStats?.journeys;
+  const rangeLabel = RANGE_OPTIONS.find(([key]) => key === rangeKey)?.[1] || "—";
 
   return (
     <div className="page-stack">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">CỔNG TRA CỨU NGƯỜI DÙNG · TRANG RIÊNG</span>
-          <h1>Tra cứu hành trình phương tiện</h1>
+          <h1>Tổng quan</h1>
         </div>
         <div className="heading-actions">
           <div aria-label="Khoảng thời gian" className="seg-group" role="group">
@@ -51,42 +63,34 @@ export default function UserHomePage({
 
       <section className="metric-grid">
         <article className="metric-card">
-          <div className="metric-icon metric-blue"><Search size={17} /></div>
           <div className="metric-label">Phương tiện ghi nhận</div>
-          <div className="metric-value">{formatCount(overviewStats?.journeys)}</div>
-          <div className="metric-note">Trong khoảng thời gian đã chọn</div>
+          <div className="metric-value">{countOrDash(journeys)}</div>
+          <div className="metric-note">{rangeLabel}</div>
         </article>
         <article className="metric-card">
-          <div className="metric-icon metric-green"><MapPin size={17} /></div>
           <div className="metric-label">Xe qua ≥ 2 camera</div>
-          <div className="metric-value">{formatCount(overviewStats?.multi)}</div>
-          <div className="metric-note">Có lộ trình di chuyển đầy đủ</div>
+          <div className="metric-value">{countOrDash(overviewStats?.multi)}</div>
+          <div className="metric-note">{shareOf(overviewStats?.multi, journeys)} số phương tiện</div>
         </article>
         <article className="metric-card">
-          <div className="metric-icon metric-violet"><CheckCircle2 size={17} /></div>
           <div className="metric-label">Đọc rõ biển số</div>
-          <div className="metric-value">{formatCount(plateCount)}</div>
-          <div className="metric-note">Tìm nhanh không cần gõ dấu chấm</div>
+          <div className="metric-value">{countOrDash(overviewStats?.plated)}</div>
+          <div className="metric-note">{shareOf(overviewStats?.plated, journeys)} số phương tiện</div>
         </article>
         {onOpenReports ? <article className="metric-card">
-          <div className="metric-icon metric-amber"><FileText size={17} /></div>
           <div className="metric-label">Báo cáo của tôi</div>
           <div className="metric-value">{formatCount(reports.length)}</div>
           <div className="metric-note">{reports.filter((r) => r.status === "wait").length} đang chờ quản trị xem</div>
         </article> : <article className="metric-card">
-          <div className="metric-icon metric-amber"><FileText size={17} /></div>
           <div className="metric-label">Lượt ghi nhận</div>
-          <div className="metric-value">{formatCount(overviewStats?.sightings)}</div>
-          <div className="metric-note">Trên tất cả camera trong kỳ</div>
+          <div className="metric-value">{countOrDash(overviewStats?.sightings)}</div>
+          <div className="metric-note">trên {countOrDash(overviewStats?.total_cameras)} camera</div>
         </article>}
       </section>
 
       <section className="panel">
         <div className="panel-heading">
-          <div>
-            <span className="panel-kicker">TRA CỨU NHANH DÀNH CHO NGƯỜI DÙNG</span>
-            <h2>Tìm nhanh biển số</h2>
-          </div>
+          <h2>Tìm nhanh biển số</h2>
           {onOpenReports && <button className="btn" onClick={onOpenReports} type="button">
             Xem Báo cáo của tôi ({reports.length})
           </button>}
@@ -111,12 +115,9 @@ export default function UserHomePage({
       <div className={onOpenReports ? "overview-grid" : "page-stack"}>
         <section className="panel">
           <div className="panel-heading">
-            <div>
-              <span className="panel-kicker">LỘ TRÌNH ĐÃ GHI NHẬN</span>
-              <h2>Phương tiện đi qua nhiều điểm quan sát</h2>
-            </div>
+            <h2>Phương tiện đi qua nhiều điểm quan sát</h2>
             <button className="text-button" onClick={() => onGoSearch("")} type="button">
-              Mở trang Tìm kiếm <ArrowRight size={14} />
+              Xem tất cả <ArrowRight size={14} />
             </button>
           </div>
           {multiTracks.length ? (
@@ -166,7 +167,7 @@ export default function UserHomePage({
           ) : (
             <EmptyState
               action={
-                <button className="btn btn-sm pri" onClick={() => onChangeRange("all")} type="button">
+                <button className="btn btn-sm" onClick={() => onChangeRange("all")} type="button">
                   Xem toàn bộ thời gian
                 </button>
               }
@@ -179,10 +180,7 @@ export default function UserHomePage({
 
         {onOpenReports && <section className="panel">
           <div className="panel-heading">
-            <div>
-              <span className="panel-kicker">PHẢN HỒI CỦA BẠN</span>
-              <h2>Cập nhật Báo cáo của tôi</h2>
-            </div>
+            <h2>Cập nhật Báo cáo của tôi</h2>
             <button className="text-button" onClick={onOpenReports} type="button">
               Xem tất cả →
             </button>

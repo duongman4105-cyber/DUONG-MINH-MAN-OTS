@@ -52,7 +52,7 @@ export default function MatchRunHistory({ runs, details }) {
 
   return (
     <div className="match-history field-stack">
-      <strong>Lịch sử Match Runs ({runs.length})</strong>
+      <strong>Lịch sử các lần ghép ({runs.length})</strong>
       <div className="feature-toolbar">
         <select className="in" aria-label="Phiên bản ghép" value={selected.id}
           onChange={(e) => { setChosen(e.target.value); setPage(0); }}>
@@ -60,7 +60,7 @@ export default function MatchRunHistory({ runs, details }) {
             <option key={run.id} value={run.id}>v{run.run_version} · {run.is_active ? "Đang dùng" : "Lịch sử"} · {run.params?.mode || "—"} · {formatDateTimeSeconds(run.created_at)}</option>
           ))}
         </select>
-        <input type="search" className="in" aria-label="Tìm trong lần ghép" placeholder="Global ID, biển số, camera, mã xe"
+        <input type="search" className="in" aria-label="Tìm trong lần ghép" placeholder="Mã xe, biển số, camera, mã lượt ghi"
           value={term} onChange={(e) => { setTerm(e.target.value); setPage(0); }} />
         {reference && <label className="cam-check-item">
           <input type="checkbox" checked={changesOnly} onChange={(e) => { setChangesOnly(e.target.checked); setPage(0); }} />
@@ -72,7 +72,7 @@ export default function MatchRunHistory({ runs, details }) {
       </span>
       {filtered.length ? <div className="table-scroll">
         <table className="data-table">
-          <thead><tr><th>Global ID</th><th>Xe</th><th>Camera và mã xe</th><th>Cách ghép</th>
+          <thead><tr><th>Mã xe</th><th>Xe</th><th>Camera và mã lượt ghi</th><th>Cách ghép</th>
             {reference && <th>Đối chiếu v{reference.run_version}</th>}
           </tr></thead>
           <tbody>

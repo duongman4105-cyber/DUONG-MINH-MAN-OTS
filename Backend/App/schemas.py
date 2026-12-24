@@ -171,6 +171,7 @@ class OverviewStats(BaseModel):
     failed_jobs: int
     total_events: int
     pending_candidates: int
+    pending_candidate_batches: int = 0
 
 
 class BatchDeleteResponse(BaseModel):

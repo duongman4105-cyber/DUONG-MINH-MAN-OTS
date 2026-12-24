@@ -1,3 +1,4 @@
+import { groupEvents } from "./lib/journeys.js";
 import { filterJourneys, filterSightings, readEventPages, trackletDetails } from "./lib/teamApi.js";
 
 // The team's existing API exposes sightings. Enable the new endpoints only on upgraded servers.
@@ -328,21 +329,21 @@ export const reviewReport = (id, status, token) => request(`/api/v1/reports/${id
 export async function getJourney(event, token) {
   const eventId = event.event_id;
   if (!extendedApi) {
-    if (!event.global_id && !event.vehicle_id) return groupEvents([event])[0];
+    if (!event.global_id && !event.vehicle_id) return (await groupWithRoutes([event], token))[0];
     const events = await readEventPages(readEvents, {
       batch_id: event.batch_id, global_id: event.global_id, sort: "asc",
     }, token);
-    return groupEvents(events).find((tr) => tr.events.some((ev) => ev.event_id === eventId));
+    return (await groupWithRoutes(events, token)).find((tr) => tr.events.some((ev) => ev.event_id === eventId));
   }
   const { data } = await request(`/api/v1/events/${eventId}/journey`, { token });
-  return groupEvents(data)[0];
+  return (await groupWithRoutes(data, token))[0];
 }
 
 export async function searchJourneys({ cameras, ...filters }, signal) {
   if (!extendedApi) {
     const { batch_id, global_id, start_time, end_time } = filters;
     const events = await readEventPages(readEvents, { batch_id, global_id, start_time, end_time }, undefined, signal);
-    return filterJourneys(groupEvents(events), { ...filters, cameras }, readRuns, signal);
+    return filterJourneys(await groupWithRoutes(events), { ...filters, cameras }, readRuns, signal);
   }
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(filters)) {
@@ -350,7 +351,7 @@ export async function searchJourneys({ cameras, ...filters }, signal) {
   }
   cameras.forEach((id) => params.append("cameras", id));
   const { data, total } = await request(`/api/v1/journeys?${params}`, { signal });
-  const tracks = groupEvents(data);
+  const tracks = await groupWithRoutes(data);
   tracks.sort((a, b) =>
     (filters.sort === "cams" ? b.camera_count - a.camera_count : 0)
     || Date.parse(b.start_time) - Date.parse(a.start_time));
@@ -360,7 +361,7 @@ export async function searchJourneys({ cameras, ...filters }, signal) {
 export async function getJourneyOverview(filters, token) {
   if (!extendedApi) {
     const events = await readEventPages(readEvents, { ...filters, sort: "desc" }, token);
-    const groups = groupEvents(events);
+    const groups = await groupWithRoutes(events, token);
     const multi = groups.filter((tr) => tr.camera_count >= 2);
     return {
       counts: { journeys: groups.length, sightings: events.length, multi: multi.length,
@@ -373,59 +374,61 @@ export async function getJourneyOverview(filters, token) {
     if (value) params.set(key, value);
   }
   const { data, ...counts } = await request("/api/v1/journeys/overview?" + params, { token });
-  const tracks = groupEvents(data).sort((a, b) => Date.parse(b.start_time) - Date.parse(a.start_time));
+  const tracks = (await groupWithRoutes(data, token)).sort((a, b) => Date.parse(b.start_time) - Date.parse(a.start_time));
   return { tracks, counts };
 }
 
-function groupEvents(events) {
-  const groups = new Map();
-  events.forEach((ev) => {
-    const key = JSON.stringify([ev.batch_id, ev.global_id || null,
-      ev.global_id ? null : ev.vehicle_id ?? ev.event_id]);
-    if (!groups.has(key)) {
-      groups.set(key, {
-        key,
-        batch_id: ev.batch_id || "",
-        global_id: ev.global_id || "",
-        vehicle_id: ev.vehicle_id || "",
-        plate_text: "",
-        plate_hits: 0,
-        vehicle_type: ev.vehicle_type || "",
-        color: ev.color || "",
-        events: [],
-      });
-    }
-    const g = groups.get(key);
-    g.events.push(ev);
-    if (ev.plate_text) {
-      if (!g.plate_text) g.plate_text = ev.plate_text;
-      g.plate_hits += 1;
-    }
-    if (!g.vehicle_type && ev.vehicle_type) g.vehicle_type = ev.vehicle_type;
-    if (!g.color && ev.color) g.color = ev.color;
-  });
+// Route maps per batch, kept for the session. A batch keeps the topology
+// version it was created with, and saving a route map makes a new version.
+const batchTopologyCache = new Map();
+const siteTopologyCache = new Map();
+let batchListCache = null;
 
-  return Array.from(groups.values()).map((g) => {
-    g.events.sort((a, b) => Date.parse(a.timestamp || 0) - Date.parse(b.timestamp || 0));
-    const camOrder = [];
-    g.events.forEach((e) => {
-      if (e.cam_id && !camOrder.includes(e.cam_id)) camOrder.push(e.cam_id);
+function cached(map, key, load) {
+  if (!map.has(key)) {
+    map.set(key, load().catch((err) => {
+      map.delete(key);
+      throw err;
+    }));
+  }
+  return map.get(key);
+}
+
+// Overlay JSON is large and does not change once a batch is processed: one request per batch per session.
+const batchOverlayCache = new Map();
+export const getBatchVideoOverlaysCached = (batchId) =>
+  cached(batchOverlayCache, batchId, () => getBatchVideoOverlays(batchId));
+
+async function batchMeta(batchId, token) {
+  if (!batchListCache) {
+    batchListCache = listAllBatches(token).catch((err) => {
+      batchListCache = null;
+      throw err;
     });
-    const scores = g.events.map((e) => e.confidence_score).filter((s) => s != null && Number.isFinite(Number(s)));
-    const avgScore = scores.length ? scores.reduce((a, b) => a + Number(b), 0) / scores.length : null;
-    const t0 = g.events[0]?.timestamp || null;
-    const t1 = g.events[g.events.length - 1]?.t_end || g.events[g.events.length - 1]?.timestamp || null;
-    const dur = t0 && t1 ? Math.max(0, (Date.parse(t1) - Date.parse(t0)) / 1000) : null;
-    return {
-      ...g,
-      camera_ids: camOrder,
-      camera_count: camOrder.length,
-      start_time: t0,
-      end_time: t1,
-      duration_seconds: dur,
-      score: avgScore,
-    };
+  }
+  const { data } = await batchListCache;
+  return data.find((item) => item.batch_id === batchId)
+    || request(`/api/v1/batches/${encodeURIComponent(batchId)}`, { token });
+}
+
+export function getBatchTopology(batchId, token) {
+  if (!batchId) return Promise.resolve(null);
+  return cached(batchTopologyCache, batchId, async () => {
+    const batch = await batchMeta(batchId, token);
+    if (!batch?.site_id || !batch.topology_version_id) return null;
+    const { data } = await cached(siteTopologyCache, batch.site_id, () =>
+      request(`/api/v1/sites/${encodeURIComponent(batch.site_id)}/topologies`, { token }));
+    return data.find((item) => item.id === batch.topology_version_id) || null;
   });
+}
+
+// Without a route map the cameras stay in time order.
+async function groupWithRoutes(events, token) {
+  const batchIds = [...new Set(events.map((ev) => ev.batch_id).filter(Boolean))];
+  const topologies = new Map(await Promise.all(batchIds.map(async (id) => [
+    id, await getBatchTopology(id, token).catch(() => null),
+  ])));
+  return groupEvents(events, (batchId) => topologies.get(batchId) || null);
 }
 
 export function uploadVideo(path, formData, onProgress = () => {}, { signal } = {}) {
