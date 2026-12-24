@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, AlertTriangle, Play, Split, Video } from "lucide-react";
-import { getBatchDetails, getVideoStreamUrl, listTopologies, resolveApiUrl } from "../api.js";
+import { getBatchDetails, getBatchTopology, getVideoStreamUrl, resolveApiUrl } from "../api.js";
 import PhotoViewer from "../components/PhotoViewer.jsx";
 import TrajectoryViewer from "../components/TrajectoryViewer.jsx";
 import { AuthImage, EmptyState } from "../components/SharedUI.jsx";
 import { cameraGapSeconds, formatDuration, formatTimeOnly } from "../lib/format.js";
+import { describeColor, describePlate } from "../lib/journeys.js";
 import { labelColor, labelConfidence, labelVehicleType } from "../lib/labels.js";
 
 export default function JourneyPage({
@@ -38,13 +39,13 @@ export default function JourneyPage({
     }
     let active = true;
     getBatchDetails(track.batch_id)
-      .then(async (res) => {
-        if (!active) return;
-        setBatchJobs(res.jobs || []);
-        if (res.site_id && res.topology_version_id) {
-          const { data } = await listTopologies(res.site_id);
-          if (active) setTopology(data.find((t) => t.id === res.topology_version_id) || null);
-        }
+      .then((res) => {
+        if (active) setBatchJobs(res.jobs || []);
+      })
+      .catch(() => {});
+    getBatchTopology(track.batch_id)
+      .then((value) => {
+        if (active) setTopology(value);
       })
       .catch(() => {
         if (active) setTopology(null);
@@ -102,6 +103,7 @@ export default function JourneyPage({
 
   const conf = labelConfidence(track.score, isAdmin);
   const photos = track.events.filter((ev) => ev.image_path);
+  const seenTogether = new Set((track.stops || []).filter((stop) => stop.together).map((stop) => stop.cam_id));
 
   return (
     <div className="page-stack">
@@ -125,7 +127,7 @@ export default function JourneyPage({
               {isAdmin && track.global_id && <span className="plate-chip">{track.global_id}</span>}
             </div>
             <span style={{ color: "#5b6672", fontSize: 14 }}>
-              Đọc biển {track.plate_hits || 0}/{track.events.length} lần · {labelColor(track.color)} ở {track.camera_count} camera
+              {describePlate(track)} · {describeColor(track)}
             </span>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 18, fontSize: 14 }}>
               <span>Đi qua <b>{track.camera_count} camera</b></span>
@@ -141,14 +143,16 @@ export default function JourneyPage({
       <section className="card" style={{ padding: 18, display: "grid", gap: 10 }}>
         <h2 style={{ margin: 0, fontSize: 17 }}>Đường đi qua các camera</h2>
         {track.events.length > 0 && <TrajectoryViewer key={track.key} events={track.events} cameras={cameras}
-          topology={topology} index={selectedIdx} onSelect={setSelectedIdx} />}
+          seenTogether={seenTogether} topology={topology} index={selectedIdx} onSelect={setSelectedIdx} />}
         <div className="route-chain">
           {track.events.map((ev, idx) => {
             const prev = idx > 0 ? track.events[idx - 1] : null;
             const gap = cameraGapSeconds(prev, ev);
+            const together = prev && prev.cam_id !== ev.cam_id && seenTogether.has(ev.cam_id);
             return (
               <div className="route-step-wrap" key={ev.event_id}>
-                {gap !== null && <span className="route-gap">{gap < 0 ? "trùng" : "sau"} {Math.abs(gap).toFixed(1)}s →</span>}
+                {together ? <span className="route-gap">thấy cùng lúc →</span>
+                  : gap !== null && <span className="route-gap">{gap < 0 ? "trùng" : "sau"} {Math.abs(gap).toFixed(1)}s →</span>}
                 <button
                   className={`route-node ${idx === selectedIdx ? "on" : ""}`}
                   onClick={() => setSelectedIdx(idx)}

@@ -26,6 +26,7 @@ import {
   parseDateInputVn,
 } from "../lib/format.js";
 import { labelView } from "../lib/labels.js";
+import { FALLBACK_SITE, knownSites } from "../lib/sites.js";
 
 import ResumeBatch, { MAX_FILE_BYTES } from "../components/ResumeBatch.jsx";
 import MatchRunHistory from "../components/MatchRunHistory.jsx";
@@ -102,7 +103,13 @@ export default function BatchesPage({
 }) {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [batchName, setBatchName] = useState("");
-  const [siteId, setSiteId] = useState("SITE_01");
+  const sites = useMemo(() => knownSites(batches, cameras), [batches, cameras]);
+  const siteTouched = useRef(false);
+  const [siteId, setSiteId] = useState(() => sites[0] || FALLBACK_SITE);
+  useEffect(() => {
+    // Follow the most recently used site until the admin types one.
+    if (!siteTouched.current && sites[0]) setSiteId(sites[0]);
+  }, [sites]);
   const [topologyRoutes, setTopologyRoutes] = useState([]);
   const [overlapPairs, setOverlapPairs] = useState([]);
   const [topologySaving, setTopologySaving] = useState(false);
@@ -759,7 +766,16 @@ export default function BatchesPage({
               <div className="batch-topology-actions">
                 <label className="batch-site-field">
                   <span className="lbl">Site ID</span>
-                  <input className="in" onChange={(e) => setSiteId(e.target.value)} value={siteId} />
+                  <input
+                    className="in"
+                    list="batch-site-options"
+                    onChange={(e) => { siteTouched.current = true; setSiteId(e.target.value); }}
+                    placeholder="Chọn hoặc gõ site"
+                    value={siteId}
+                  />
+                  <datalist id="batch-site-options">
+                    {sites.map((site) => <option key={site} value={site} />)}
+                  </datalist>
                 </label>
                 <button className="btn btn-sm" disabled={cameras.length < 2} onClick={addTopologyRoute} type="button"><Plus size={13} /> Thêm đường</button>
                 <button className="btn pri btn-sm" disabled={topologySaving || !siteId.trim()} onClick={async () => {

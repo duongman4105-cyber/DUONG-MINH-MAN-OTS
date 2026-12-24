@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import {
-  Activity,
   AlertCircle,
   ArrowRight,
   BarChart3,
@@ -101,6 +100,14 @@ function formatCooldown(seconds) {
   return `${minutes}:${remainder}`;
 }
 
+// "Sẵn sàng" / "Đang khởi động" / "Đang tắt", or "—" before the first poll.
+function workerState(workerStatus, triggering) {
+  if (workerStatus?.online) return { label: "Sẵn sàng", tone: "online" };
+  if (triggering || workerStatus?.kaggle_state === "waiting_kaggle") return { label: "Đang khởi động", tone: "starting" };
+  if (!workerStatus) return { label: "—", tone: "unknown" };
+  return { label: "Đang tắt", tone: "off" };
+}
+
 function WorkerMonitorCard({ workerStatus, triggering, onTrigger }) {
   const [now, setNow] = useState(() => Date.now());
   const triggeredAt = Date.parse(workerStatus?.triggered_at || "");
@@ -124,18 +131,17 @@ function WorkerMonitorCard({ workerStatus, triggering, onTrigger }) {
   return (
     <section className="worker-monitor-card">
       <div className="worker-monitor-heading">
-        <div>
-          <strong>AI Worker</strong>
-          <span className={`worker-state ${workerStatus?.online ? "worker-online" : triggering || workerStatus?.kaggle_state === "waiting_kaggle" ? "worker-starting" : ""}`}>
-            <i />
-            {workerStatus?.online ? "Online" : triggering ? "Đang kích hoạt" : workerStatus?.kaggle_state === "waiting_kaggle" ? "Đang khởi động" : "Offline"}
-          </span>
+        <strong>Máy xử lý</strong>
+        <span className={`worker-state worker-${workerState(workerStatus, triggering).tone}`}>
+          <i />
+          {workerState(workerStatus, triggering).label}
+        </span>
+      </div>
+      {(triggering || workerStatus?.kaggle_error) && (
+        <div className="worker-monitor-detail">
+          {triggering ? "Đang gửi yêu cầu kích hoạt Kaggle..." : workerStatus.kaggle_error}
         </div>
-        <Activity size={15} />
-      </div>
-      <div className="worker-monitor-detail">
-        {triggering ? "Đang gửi yêu cầu kích hoạt Kaggle..." : workerStatus?.kaggle_error || "Giám sát mỗi 12 giây"}
-      </div>
+      )}
       {cooldownRemaining > 0 && (
         <div aria-label="Thời gian còn lại đến khi có thể kích hoạt Kaggle" className="worker-cooldown" role="timer">
           Có thể kích hoạt lại sau <strong>{formatCooldown(cooldownRemaining)}</strong>
@@ -150,7 +156,7 @@ function WorkerMonitorCard({ workerStatus, triggering, onTrigger }) {
         {triggering
           ? "Đang kích hoạt Kaggle..."
           : workerStatus?.online
-            ? "Worker đang Online"
+            ? "Máy xử lý đang sẵn sàng"
             : cooldownRemaining > 0
               ? `Chờ kích hoạt lại · ${formatCooldown(cooldownRemaining)}`
               : "Kích hoạt Kaggle"}
@@ -510,7 +516,7 @@ export default function App() {
   const notifications = [
     ...(isAdmin && pendingCandidates > 0 ? [{ key: "cand", title: `${pendingCandidates} cặp xe đang chờ duyệt ghép`, target: "review" }] : []),
     ...(isAdmin && Number(overviewStats?.failed_jobs || 0) > 0 ? [{ key: "fail", title: `${overviewStats.failed_jobs} video xử lý lỗi`, target: "batches" }] : []),
-    ...(isAdmin ? [{ key: "wk", title: `AI Worker: ${workerStatus?.online ? "Online" : "Offline"}`, target: "batches" }] : []),
+    ...(isAdmin ? [{ key: "wk", title: `Máy xử lý: ${workerState(workerStatus, kaggleTriggering).label}`, target: "batches" }] : []),
   ];
 
   return (
@@ -542,7 +548,10 @@ export default function App() {
                   <Icon size={17} />
                   <span>{label}</span>
                   {badgeVal > 0 && (
-                    <span className={`nav-count ${badgeKey === "candidates" ? "nav-count-warn" : ""}`}>
+                    <span
+                      className={`nav-count ${badgeKey === "candidates" ? "nav-count-warn" : ""}`}
+                      title={badgeKey === "candidates" ? "Tổng số cặp chờ duyệt ở mọi đợt" : undefined}
+                    >
                       {badgeVal}
                     </span>
                   )}
@@ -554,15 +563,17 @@ export default function App() {
           <div className="system-card">
             <div className="system-card-top">
               <span className={`live-dot ${apiConnected === false ? "live-dot-error" : ""}`} />
-              {apiConnected === false ? "Mất kết nối máy chủ" : "Hệ thống hoạt động"}
+              <span>{apiConnected === false ? "Mất kết nối máy chủ" : "Hệ thống hoạt động"}</span>
+              <button aria-label="Làm mới dữ liệu" className="system-refresh" disabled={loadingData || isDataPending} onClick={() => loadData(token, rangeKey)} title="Làm mới dữ liệu" type="button">
+                <RefreshCw className={`refresh-icon ${loadingData || isDataPending ? "spin" : ""}`} size={12} />
+              </button>
             </div>
-            <div className="system-card-caption">
-              {healthInfo?.version ? `API v${healthInfo.version} · ` : "API · "}
-              {API_BASE ? API_BASE.replace(/^https?:\/\//, "") : window.location.host}
-            </div>
-            <button className="system-refresh" disabled={loadingData || isDataPending} onClick={() => loadData(token, rangeKey)} type="button">
-              <RefreshCw className={`refresh-icon ${loadingData || isDataPending ? "spin" : ""}`} size={12} /> Làm mới dữ liệu
-            </button>
+            {isAdmin && (
+              <div className="system-card-caption">
+                {healthInfo?.version ? `API v${healthInfo.version} · ` : "API · "}
+                {API_BASE ? API_BASE.replace(/^https?:\/\//, "") : window.location.host}
+              </div>
+            )}
           </div>
 
           {isAdmin && (
@@ -631,6 +642,16 @@ export default function App() {
               <span className={`live-dot ${apiConnected === false ? "live-dot-error" : ""}`} />
               {apiConnected === false ? "Mất kết nối API" : "Máy chủ trực tuyến"}
             </span>
+            {isAdmin && (
+              <span
+                aria-label={`Máy xử lý: ${workerState(workerStatus, kaggleTriggering).label}`}
+                className="server-state worker-topbar-state"
+                title={`Máy xử lý: ${workerState(workerStatus, kaggleTriggering).label}`}
+              >
+                <span className={`live-dot live-dot-${workerState(workerStatus, kaggleTriggering).tone}`} />
+                <span className="server-state-text">Máy xử lý: {workerState(workerStatus, kaggleTriggering).label}</span>
+              </span>
+            )}
             <button aria-label="Làm mới" className="icon-button" disabled={loadingData || isDataPending} onClick={() => loadData(token, rangeKey)} title="Làm mới dữ liệu" type="button">
               <RefreshCw className={`refresh-icon ${loadingData || isDataPending ? "spin" : ""}`} size={16} />
             </button>
@@ -793,6 +814,7 @@ export default function App() {
           {page === "review" && (
             <RoleGate allow={isAdmin} onGoHome={() => navigateTo("user-home")}>
               <ReviewPage
+                pendingAllBatches={pendingCandidates}
                 initialBatchId={targetBatchId}
                 batches={batches}
                 matchSettings={matchSettings}

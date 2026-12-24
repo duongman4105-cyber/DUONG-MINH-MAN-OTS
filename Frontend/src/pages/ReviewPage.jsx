@@ -21,7 +21,7 @@ function matchScore(score) {
   return score != null && score !== "" && Number.isFinite(Number(score)) ? Number(score).toFixed(2) : "—";
 }
 
-export default function ReviewPage({ batches, initialBatchId, matchSettings, onRefreshGlobal, onOpenVideo, onAskConfirm, onNotify }) {
+export default function ReviewPage({ batches, initialBatchId, pendingAllBatches, matchSettings, onRefreshGlobal, onOpenVideo, onAskConfirm, onNotify }) {
   const [batchId, setBatchId] = useState(() => initialBatchId || batches[0]?.batch_id || "");
   const requestId = useRef(0);
   const visibleBatch = useRef(batchId);
@@ -99,6 +99,7 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
     }
   }, [filtered, selectedId]);
 
+  const pendingHere = candidates.filter((c) => c.status === "pending").length;
   const current = filtered.find((c) => c.id === selectedId) || null;
   const currentIndex = filtered.findIndex((c) => c.id === selectedId);
   const evA = current ? eventsMap.get(current.tracklet_a) : null;
@@ -194,6 +195,12 @@ export default function ReviewPage({ batches, initialBatchId, matchSettings, onR
         <div>
           <span className="eyebrow">KIỂM TRA CẶP NGHI VẤN</span>
           <h1>Duyệt ghép</h1>
+          {batchId && !loading && !error && (
+            <p className="page-heading-note">
+              {pendingHere.toLocaleString("vi-VN")} cặp của đợt này
+              {pendingAllBatches != null && ` · ${Number(pendingAllBatches).toLocaleString("vi-VN")} cặp ở mọi đợt`}
+            </p>
+          )}
         </div>
         <div className="heading-actions">
           <select

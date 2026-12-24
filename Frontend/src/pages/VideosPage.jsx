@@ -6,16 +6,10 @@ import {
   getBatchDetails, getBatchVideoOverlays, getVideoStreamUrl, resolveApiUrl,
 } from "../api.js";
 import { AuthImage, EmptyState, ErrorState, VideoModal } from "../components/SharedUI.jsx";
-import { formatDate } from "../lib/format.js";
+import { formatClipLabel, formatDate } from "../lib/format.js";
 import { labelColor, labelVehicleType, labelView } from "../lib/labels.js";
 
 const CAMERA_LIMIT = 4;
-const RANGE_OPTIONS = [
-  ["today", "Hôm nay", 1],
-  ["7d", "7 ngày qua", 7],
-  ["30d", "30 ngày qua", 30],
-  ["all", "Tất cả", 0],
-];
 const BOX_COLORS = ["#ec4899", "#22d3ee", "#4ade80", "#fb923c", "#a78bfa", "#f43f5e", "#2dd4bf"];
 
 function localTrackKey(track) {
@@ -28,12 +22,16 @@ function shortGlobalId(globalId) {
   return value.match(/(G\d+)$/i)?.[1] || value;
 }
 
-function handleMediaError(job, event) {
+function mediaErrorMessage(event) {
   const mediaErrorCode = event.currentTarget.error?.code;
-  const message = mediaErrorCode === 3 || mediaErrorCode === 4
+  return mediaErrorCode === 3 || mediaErrorCode === 4
     ? "Trình duyệt không giải mã được định dạng video này."
     : "Không tải được video. Kiểm tra video còn trong thời hạn lưu trữ.";
-  setErrors((previous) => ({ ...previous, [job.video_id]: message }));
+}
+
+// "Xe máy · 59X1-234.56" or "Ô tô · chưa đọc biển": no internal ids for users.
+function vehicleLabel(track) {
+  return `${labelVehicleType(track?.vehicle_type)} · ${track?.plate_text || "chưa đọc biển"}`;
 }
 
 function timestampMs(value) {
@@ -313,12 +311,7 @@ function VideoTile({
         context.strokeRect(x, y, boxWidth, boxHeight);
       }
 
-      const code = track?.global_id
-        ? shortGlobalId(track?.global_id)
-        : `#${track?.local_track_id ?? shortGlobalId(track?.tracklet_id)}`;
-      const label = selected
-        ? `${track.plate_text || code} · ${labelVehicleType(track.vehicle_type)}`
-        : code;
+      const label = vehicleLabel(track);
       context.font = `700 ${selected ? 11 : 10}px "Be Vietnam Pro", sans-serif`;
       const labelHeight = selected ? 17 : 15;
       const labelWidth = Math.min(rect.width - 8, context.measureText(label).width + 10);
@@ -370,12 +363,12 @@ function VideoTile({
         && x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
       .sort((left, right) => left.width * left.height - right.width * right.height)[0];
     event.currentTarget.style.cursor = hit ? "pointer" : "default";
-    event.currentTarget.title = hit?.id || "";
+    event.currentTarget.title = hit ? (isAdmin ? `${vehicleLabel(hit.track)} · ${hit.id}` : vehicleLabel(hit.track)) : "";
   }
 
   return (
     <article className="video-tile">
-      <div className="video-stage" onDoubleClick={onExpand}>
+      <div className={`video-stage ${!hasFrame && src ? "no-frame" : ""}`} onDoubleClick={onExpand}>
         {error ? (
           <div className="video-stage-error"><ErrorState message={error} onRetry={onRetry} /></div>
         ) : src ? (
@@ -406,13 +399,13 @@ function VideoTile({
         )}
         <div className="video-stage-top">
           <span>{job.camera_id}{job.view && job.view !== "unknown" ? ` · ${labelView(job.view)}` : ""}</span>
-          <span>frame {String(Math.round(currentTrackSeconds * fps)).padStart(4, "0")}</span>
         </div>
+        <span className="video-stage-frame">frame {String(Math.round(currentTrackSeconds * fps)).padStart(4, "0")}</span>
         <span className="video-stage-clock">{clock(camClock)}</span>
         {!hasFrame && src && <div className="video-no-frame">Chưa có hình tại thời điểm này</div>}
         {isAdmin && src && (
-          <a className="video-download" download={`${job.video_id}.mp4`} href={src} title="Tải video">
-            <Download size={14} /> Tải
+          <a className="video-download" download={`${job.video_id}.mp4`} href={src} title="Tải video gốc">
+            <Download size={14} /> Tải video gốc
           </a>
         )}
         {src && (
@@ -448,10 +441,10 @@ function VideoTile({
                         }
                       }}
                       style={{ "--track-color": trackColor(track) }}
-                      title={sampleBox ? `${id} · tới frame ${sampleBox.frame}` : id}
+                      title={isAdmin ? (sampleBox ? `${id} · tới frame ${sampleBox.frame}` : id) : undefined}
                       type="button"
                     >
-                      {shortGlobalId(id)}
+                      {vehicleLabel(track)}
                     </button>
                   );
                 })}
@@ -475,7 +468,6 @@ export default function VideosPage({
   const [selectedBatchId, setSelectedBatchId] = useState(
     () => initialBatchId || sessionStorage.getItem("mtmct_active_batch") || batches[0]?.batch_id || "",
   );
-  const [rangeKey, setRangeKey] = useState("all");
   const [jobs, setJobs] = useState([]);
   const [journeys, setJourneys] = useState([]);
   const [pickedCams, setPickedCams] = useState([]);
@@ -490,11 +482,15 @@ export default function VideosPage({
   const [selectedGlobalId, setSelectedGlobalId] = useState(initialGlobalId || "");
   const [masterTimeMs, setMasterTimeMs] = useState(0);
   const [videoReadyVersion, setVideoReadyVersion] = useState(0);
-  const [batchName, setBatchName] = useState("");
   const [expandedJob, setExpandedJob] = useState(null);
   const videoRefs = useRef({});
   const pendingPlay = useRef(new Set());
   const failedPlay = useRef(new Set());
+
+  function handleMediaError(job, event) {
+    const message = mediaErrorMessage(event);
+    setErrors((previous) => ({ ...previous, [job.video_id]: message }));
+  }
 
   function startVideo(job, video) {
     if (pendingPlay.current.has(job.job_id) || failedPlay.current.has(job.job_id)) return;
@@ -531,7 +527,6 @@ export default function VideosPage({
     if (!selectedBatchId) {
       setJobs([]);
       setJourneys([]);
-      setBatchName("");
       return undefined;
     }
     let active = true;
@@ -550,7 +545,6 @@ export default function VideosPage({
         const mergedJobs = overlayJobs.map((job) => ({ ...detailsByJob.get(job.job_id), ...job }));
         setJobs(mergedJobs);
         setJourneys(Array.isArray(overlay.journeys) ? overlay.journeys.filter(Boolean) : []);
-        setBatchName(batch.name || batch.batch_id);
         sessionStorage.setItem("mtmct_active_batch", selectedBatchId);
         setPickedCams((current) => {
           const allowed = new Set(mergedJobs.map((job) => job.camera_id));
@@ -573,16 +567,6 @@ export default function VideosPage({
   useEffect(() => {
     if (initialGlobalId) setSelectedGlobalId(initialGlobalId);
   }, [initialGlobalId]);
-
-  const batchFiltered = useMemo(() => {
-    if (rangeKey === "all") return batches;
-    const days = RANGE_OPTIONS.find(([key]) => key === rangeKey)?.[2] || 0;
-    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    return batches.filter((batch) => {
-      const created = timestampMs(batch.created_at);
-      return created == null || created >= cutoff;
-    });
-  }, [batches, rangeKey]);
 
   const allTracks = useMemo(() => jobs.flatMap((job) =>
     (Array.isArray(job.tracklets) ? job.tracklets : [])
@@ -778,6 +762,7 @@ export default function VideosPage({
     });
   }
 
+  const selectedBatch = batches.find((batch) => batch.batch_id === selectedBatchId) || null;
   const firstEventId = selectedJourney?.event_ids?.[0] || selectedTrack?.event_id;
   const cropPath = selectedTrack?.crop_url;
   const duration = Number(selectedTrack?.duration_s);
@@ -790,14 +775,13 @@ export default function VideosPage({
           <span className="eyebrow">PHÁT ĐỒNG BỘ ĐA CAMERA</span>
           <h1>Xem video</h1>
           <p>
-            {batchName || "Chọn đợt xử lý"}
-            {jobs.length > 0 && ` · ${jobs.length} camera chạy cùng giờ thực`}
+            {selectedBatch ? formatClipLabel(selectedBatch, isAdmin) : "Chọn đoạn video"}
             {" · Bấm vào khung xe để xem thông tin"}
           </p>
         </div>
         <div className="videos-heading-filters">
           <label>
-            <span className="lbl">Đợt xử lý (Batch)</span>
+            <span className="lbl">Đoạn video</span>
             <select
               className="in"
               onChange={(event) => {
@@ -806,18 +790,12 @@ export default function VideosPage({
               }}
               value={selectedBatchId}
             >
-              <option value="">— Chọn đợt video —</option>
-              {batchFiltered.map((batch) => (
+              <option value="">— Chọn đoạn video —</option>
+              {batches.map((batch) => (
                 <option key={batch.batch_id} value={batch.batch_id}>
-                  {batch.name || batch.batch_id} ({batch.uploaded_jobs || batch.total_jobs || 0} video)
+                  {formatClipLabel(batch, isAdmin)}
                 </option>
               ))}
-            </select>
-          </label>
-          <label>
-            <span className="lbl">Thời gian</span>
-            <select className="in" onChange={(event) => setRangeKey(event.target.value)} value={rangeKey}>
-              {RANGE_OPTIONS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
         </div>
@@ -900,7 +878,7 @@ export default function VideosPage({
 
           <div className="video-workspace">
             <section className="video-grid-column">
-              <div className="video-quad-grid">
+              <div className={`video-quad-grid cams-${visibleJobs.length}`}>
                 {visibleJobs.map((job) => (
                   <VideoTile
                     error={errors[job.video_id]}
@@ -940,8 +918,8 @@ export default function VideosPage({
                       <span className="selected-vehicle-image vehicle-fallback"><Car size={30} /></span>
                     )}
                     <div>
-                      <strong>{selectedTrack.camera_id} · track #{selectedTrack.local_track_id ?? selectedTrack.tracklet_id}</strong>
-                      <span>{labelVehicleType(selectedTrack.vehicle_type)} · {labelColor(selectedTrack.color)}</span>
+                      <strong>{vehicleLabel(selectedTrack)}</strong>
+                      <span>{selectedTrack.camera_id} · {labelColor(selectedTrack.color)}</span>
                     </div>
                   </div>
                   <dl className="vehicle-details-grid">
@@ -957,12 +935,6 @@ export default function VideosPage({
                   </dl>
                   <div className="journey-link-block">
                     <strong>Ghép giữa camera</strong>
-                    <div className="journey-link-meta">
-                      <span>Mã xe</span>
-                      <b title={selectedTrack?.global_id || selectedTrack?.tracklet_id}>
-                        {shortGlobalId(selectedTrack?.global_id || selectedTrack?.tracklet_id)}
-                      </b>
-                    </div>
                     <span className="journey-camera-label">Camera đã qua</span>
                     <div className="journey-camera-pills">
                       {selectedCameraIds.map((cameraId) => (
@@ -985,7 +957,11 @@ export default function VideosPage({
                   >
                     Mở hành trình
                   </button>
-                  <small className="selected-tracklet-id">Tracklet: {selectedTrack.tracklet_id}</small>
+                  {isAdmin && (
+                    <small className="selected-tracklet-id">
+                      Mã xe {shortGlobalId(selectedTrack.global_id) || "—"} · Tracklet {selectedTrack.tracklet_id}
+                    </small>
+                  )}
                 </>
               ) : (
                 <div className="selected-vehicle-empty">
@@ -993,8 +969,8 @@ export default function VideosPage({
                   <p>Chọn một khung xe để xem thông tin.</p>
                   {allTracks.slice(0, 5).map((track) => (
                     <button className="journey-suggestion" key={track?.tracklet_id} onClick={() => selectTrack(track)} type="button">
-                      <span title={track?.global_id || track?.tracklet_id}>
-                        {shortGlobalId(track?.global_id || track?.tracklet_id)}
+                      <span title={isAdmin ? track?.global_id || track?.tracklet_id : undefined}>
+                        {vehicleLabel(track)}
                       </span>
                       <small>{track.camera_id} · {labelVehicleType(track.vehicle_type)}</small>
                     </button>

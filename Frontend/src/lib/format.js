@@ -181,3 +181,39 @@ export function getRangeBounds(rangeKey) {
     end_time: now.toISOString(),
   };
 }
+
+function vnParts(value) {
+  const date = new Date(value || "");
+  if (Number.isNaN(date.valueOf())) return null;
+  return Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+}
+
+// "26/11 13:09–13:16 · 3 camera"; admins also see the batch name.
+export function formatClipLabel(batch, isAdmin = false) {
+  const start = vnParts(batch?.video_start);
+  const end = vnParts(batch?.video_end);
+  const cameras = Number(batch?.camera_count ?? batch?.uploaded_jobs ?? 0);
+  let when;
+  if (start) {
+    const day = `${start.day}/${start.month}`;
+    const sameDay = end && end.day === start.day && end.month === start.month;
+    const sameMinute = sameDay && end.hour === start.hour && end.minute === start.minute;
+    const endText = !end || sameMinute ? ""
+      : sameDay ? `${end.hour}:${end.minute}`
+        : `${end.day}/${end.month} ${end.hour}:${end.minute}`;
+    when = `${day} ${start.hour}:${start.minute}${endText ? `–${endText}` : ""}`;
+  } else {
+    const created = vnParts(batch?.created_at);
+    when = created ? `Tạo ${created.day}/${created.month} ${created.hour}:${created.minute}` : "Chưa rõ giờ";
+  }
+  const parts = [when, cameras ? `${cameras} camera` : "chưa có video"];
+  if (isAdmin) parts.push(batch?.name || batch?.batch_id || "");
+  return parts.filter(Boolean).join(" · ");
+}

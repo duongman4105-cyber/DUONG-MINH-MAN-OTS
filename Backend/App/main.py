@@ -1072,6 +1072,17 @@ def get_overview_stats(
         job_status: db.query(models.Job).filter(models.Job.status == job_status).count()
         for job_status in ("pending", "processing", "done", "failed")
     }
+    pending_candidates = (
+        db.query(models.MatchCandidate)
+        .join(
+            models.MatchRun,
+            models.MatchCandidate.match_run_id == models.MatchRun.id,
+        )
+        .filter(
+            models.MatchCandidate.status == "pending",
+            models.MatchRun.is_active.is_(True),
+        )
+    )
     return {
         "total_cameras": db.query(models.Camera).count(),
         "total_batches": db.query(models.Batch).count(),
@@ -1081,16 +1092,10 @@ def get_overview_stats(
         "done_jobs": job_status_counts["done"],
         "failed_jobs": job_status_counts["failed"],
         "total_events": db.query(models.Event).count(),
-        "pending_candidates": db.query(models.MatchCandidate)
-        .join(
-            models.MatchRun,
-            models.MatchCandidate.match_run_id == models.MatchRun.id,
-        )
-        .filter(
-            models.MatchCandidate.status == "pending",
-            models.MatchRun.is_active.is_(True),
-        )
-        .count(),
+        "pending_candidates": pending_candidates.count(),
+        "pending_candidate_batches": pending_candidates.with_entities(
+            func.count(func.distinct(models.MatchCandidate.batch_id))
+        ).scalar() or 0,
     }
 
 
@@ -1107,30 +1112,47 @@ def list_batches(
     total = q.count()
     batches = q.order_by(models.Batch.created_at.desc()).offset(offset).limit(limit).all()
     job_stats = {}
+    last_seen = {}
     if batches:
+        batch_ids = [batch.batch_id for batch in batches]
         job_stats = {
             batch_id: {
                 "uploaded_jobs": uploaded_jobs,
                 "done_jobs": done_jobs,
                 "failed_jobs": failed_jobs,
+                "camera_count": camera_count,
+                "video_start": video_start,
             }
-            for batch_id, uploaded_jobs, done_jobs, failed_jobs in (
+            for batch_id, uploaded_jobs, done_jobs, failed_jobs, camera_count, video_start in (
                 db.query(
                     models.Job.batch_id,
                     func.count(models.Job.job_id),
                     func.sum(case((models.Job.status == "done", 1), else_=0)),
                     func.sum(case((models.Job.status == "failed", 1), else_=0)),
+                    func.count(func.distinct(models.Job.camera_id)),
+                    func.min(models.Job.start_time),
                 )
-                .filter(models.Job.batch_id.in_([batch.batch_id for batch in batches]))
+                .filter(models.Job.batch_id.in_(batch_ids))
                 .group_by(models.Job.batch_id)
                 .all()
             )
         }
+        # Video length is only in each job's raw JSON, so the clip ends at the
+        # last moment a vehicle was seen.
+        last_seen = dict(
+            db.query(
+                models.Event.batch_id,
+                func.max(func.coalesce(models.Event.t_end, models.Event.timestamp)),
+            )
+            .filter(models.Event.batch_id.in_(batch_ids))
+            .group_by(models.Event.batch_id)
+            .all()
+        )
     data = []
     for b in batches:
         stats = job_stats.get(
             b.batch_id,
-            {"uploaded_jobs": 0, "done_jobs": 0, "failed_jobs": 0},
+            {"uploaded_jobs": 0, "done_jobs": 0, "failed_jobs": 0, "camera_count": 0, "video_start": None},
         )
         data.append(
             {
@@ -1144,9 +1166,20 @@ def list_batches(
                 "match_status": b.match_status,
                 "match_summary": b.match_summary,
                 "created_at": to_vn_iso(b.created_at),
+                "video_end": _last_seen_iso(last_seen.get(b.batch_id)),
             }
         )
     return {"status": "success", "total": total, "limit": limit, "offset": offset, "data": data}
+
+
+def _last_seen_iso(value):
+    # SQLite returns func.max over DateTime columns as text.
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return to_vn_iso(value)
 
 
 @app.post("/api/v1/batches", tags=["Batches & Jobs"])

@@ -1209,5 +1209,88 @@ class BackendRegressionTests(unittest.TestCase):
         self.assertEqual(raised.exception.detail, "Video gốc đã quá hạn lưu trữ 7 ngày")
 
 
+class BatchSummaryTests(unittest.TestCase):
+    def setUp(self):
+        test_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        models.Base.metadata.create_all(bind=test_engine)
+        self.addCleanup(test_engine.dispose)
+        self.db = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)()
+        self.addCleanup(self.db.close)
+        self.user = models.User(username="summary-user", password_hash="unused", role="user", is_active=True)
+        self.db.add_all([
+            self.user,
+            models.Camera(cam_id="SUM1", cam_name="Camera 1"),
+            models.Camera(cam_id="SUM2", cam_name="Camera 2"),
+        ])
+        self.db.flush()
+
+    def add_batch(self, batch_id):
+        self.db.add(models.Batch(batch_id=batch_id, total_jobs=2))
+        self.db.flush()
+
+    def add_run(self, batch_id, active=True):
+        run = models.MatchRun(batch_id=batch_id, run_version=1, params_json={}, summary_json={}, is_active=active)
+        self.db.add(run)
+        self.db.flush()
+        return run
+
+    def add_candidate(self, run, status="pending"):
+        self.db.add(models.MatchCandidate(
+            batch_id=run.batch_id, match_run_id=run.id, tracklet_a=f"a{run.id}", tracklet_b=f"b{run.id}",
+            camera_a="SUM1", camera_b="SUM2", score=0.5, gap_s=3, status=status,
+        ))
+
+    def test_overview_counts_batches_with_pending_pairs(self):
+        for batch_id in ("sum-a", "sum-b", "sum-c", "sum-d"):
+            self.add_batch(batch_id)
+        run_a = self.add_run("sum-a")
+        self.add_candidate(run_a)
+        self.add_candidate(run_a)
+        self.add_candidate(self.add_run("sum-b"))
+        self.add_candidate(self.add_run("sum-c"), status="same")
+        self.add_candidate(self.add_run("sum-d", active=False))
+        self.db.commit()
+
+        stats = main.get_overview_stats(current_user=self.user, db=self.db)
+
+        self.assertEqual(stats["pending_candidates"], 3)
+        self.assertEqual(stats["pending_candidate_batches"], 2)
+
+    def test_batch_list_reports_clip_start_end_and_camera_count(self):
+        self.add_batch("clip-batch")
+        self.add_batch("empty-batch")
+        for job_id, camera_id, start in (
+            ("clip-job-2", "SUM2", "2026-11-26T13:09:30.000+07:00"),
+            ("clip-job-1", "SUM1", "2026-11-26T13:09:00.000+07:00"),
+        ):
+            self.db.add(models.Job(
+                job_id=job_id, batch_id="clip-batch", video_id=f"video-{job_id}",
+                camera_id=camera_id, start_time=start, status="done",
+            ))
+        self.db.add_all([
+            models.Event(batch_id="clip-batch", cam_id="SUM1", timestamp=datetime(2026, 11, 26, 13, 10),
+                         t_end=datetime(2026, 11, 26, 13, 15, 40)),
+            models.Event(batch_id="clip-batch", cam_id="SUM2", timestamp=datetime(2026, 11, 26, 13, 16, 5)),
+        ])
+        self.db.commit()
+
+        response = main.list_batches(limit=30, offset=0, current_user=self.user, db=self.db)
+        batches = {item["batch_id"]: item for item in response["data"]}
+
+        clip = batches["clip-batch"]
+        self.assertEqual(clip["video_start"], "2026-11-26T13:09:00.000+07:00")
+        self.assertEqual(clip["video_end"], "2026-11-26T13:16:05.000+07:00")
+        self.assertEqual(clip["camera_count"], 2)
+        self.assertEqual(clip["uploaded_jobs"], 2)
+        empty = batches["empty-batch"]
+        self.assertIsNone(empty["video_start"])
+        self.assertIsNone(empty["video_end"])
+        self.assertEqual(empty["camera_count"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

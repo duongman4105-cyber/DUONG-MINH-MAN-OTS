@@ -142,7 +142,9 @@ export default function MainOverviewPage({
           <div className="metric-icon metric-amber"><CheckSquare size={17} /></div>
           <div className="metric-label">Cần duyệt ghép</div>
           <div className="metric-value">{formatCount(pendingCandidates)}</div>
-          <div className="metric-note">{formatCount(overviewStats?.pending_jobs ?? 0)} video đang chờ máy AI</div>
+          <div className="metric-note">
+            ở {overviewStats?.pending_candidate_batches == null ? "—" : formatCount(overviewStats.pending_candidate_batches)} đợt video
+          </div>
         </article>
         <article className="metric-card">
           <div className="metric-icon metric-green"><FileVideo2 size={17} /></div>

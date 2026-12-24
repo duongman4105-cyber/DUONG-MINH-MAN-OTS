@@ -303,12 +303,23 @@ export default function SearchPage({
                     const conf = labelConfidence(tr.score, isAdmin);
                     const photos = tr.events.filter((ev) => ev.image_path);
                     return (
-                      <tr key={tr.key}>
+                      <tr
+                        aria-label={`Mở hành trình ${labelVehicleType(tr.vehicle_type)} ${tr.plate_text || "chưa đọc biển"}`}
+                        className="row-link"
+                        key={tr.key}
+                        onClick={() => onOpenJourney(tr)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && e.target === e.currentTarget) onOpenJourney(tr);
+                        }}
+                        tabIndex={0}
+                      >
                         <td>
-                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                          <div className="row-link-cell">
+                            <span aria-hidden="true" className="row-link-arrow">›</span>
                             {photos.slice(0, 2).map((ev) => (
                               <button className="event-image-button" key={ev.event_id} type="button"
-                                aria-label={"Phóng to ảnh xe tại " + ev.cam_id} onClick={() => setGallery({ track: tr, current: ev })}>
+                                aria-label={"Phóng to ảnh xe tại " + ev.cam_id}
+                                onClick={(e) => { e.stopPropagation(); setGallery({ track: tr, current: ev }); }}>
                                 <AuthImage className="mini-crop" path={ev.image_path} />
                                 <ZoomIn className="zoom-badge" aria-hidden="true" />
                               </button>
@@ -336,7 +347,7 @@ export default function SearchPage({
                           </span>
                         </td>
                         <td>
-                          <button className="btn btn-sm" onClick={() => onOpenJourney(tr)} type="button">
+                          <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); onOpenJourney(tr); }} type="button">
                             Hành trình
                           </button>
                         </td>

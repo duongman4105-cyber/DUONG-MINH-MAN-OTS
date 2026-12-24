@@ -13,6 +13,7 @@ import {
   saveTopology,
 } from "../api.js";
 import { EmptyState, StatusBadge } from "../components/SharedUI.jsx";
+import { FALLBACK_SITE, knownSites } from "../lib/sites.js";
 import { formatDate } from "../lib/format.js";
 import { labelView } from "../lib/labels.js";
 
@@ -123,7 +124,10 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
   const imgRef = useRef(null);
 
   // Topology state
-  const [siteId, setSiteId] = useState("SITE_01");
+  const sites = useMemo(() => knownSites(batches, cameras), [batches, cameras]);
+  // The route map shown is the one of the batch being viewed.
+  const viewedSite = batches.find((batch) => batch.batch_id === sampleBatchId)?.site_id || sites[0] || FALLBACK_SITE;
+  const [siteId, setSiteId] = useState(viewedSite);
   const [routes, setRoutes] = useState([]);
   const [topologyError, setTopologyError] = useState("");
   const [savingTopo, setSavingTopo] = useState(false);
@@ -138,6 +142,10 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
   useEffect(() => {
     if (!selectedCam && cameras[0]?.cam_id) setSelectedCam(cameras[0].cam_id);
   }, [cameras, selectedCam]);
+
+  useEffect(() => {
+    setSiteId(viewedSite);
+  }, [viewedSite]);
 
   useEffect(() => {
     if (batches.length && !batches.some((batch) => batch.batch_id === sampleBatchId)) {
@@ -525,7 +533,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
           <h1>Camera và đường đi</h1>
         </div>
         <button className="btn pri" onClick={() => setShowAdd((v) => !v)} type="button">
-          <Plus size={15} /> {showAdd ? "Đóng form" : "+ Thêm camera"}
+          <Plus size={15} /> {showAdd ? "Đóng form" : "Thêm camera"}
         </button>
       </div>
 
@@ -597,15 +605,23 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
                   <StatusBadge status={c.status} />
                 </div>
                 <span style={{ fontSize: 13, color: "#5b6672" }}><Radio size={13} /> {c.location || "Chưa cập nhật"}</span>
-                <div style={{ display: "flex", gap: 8 }}>
+                <div className="camera-card-actions">
                   <button className={`btn btn-sm ${selectedCam === c.cam_id ? "pri" : ""}`} onClick={() => setSelectedCam(c.cam_id)} type="button">Cấu hình ROI</button>
-                  <button className="btn btn-sm btn-danger-outline" onClick={() => handleDeleteCam(c)} type="button"><Trash2 size={13} /></button>
+                  <button
+                    aria-label={`Xóa camera ${c.cam_id}`}
+                    className="btn btn-sm btn-danger-outline camera-delete"
+                    onClick={() => handleDeleteCam(c)}
+                    title={`Xóa camera ${c.cam_id}`}
+                    type="button"
+                  >
+                    <Trash2 size={13} />
+                  </button>
                 </div>
               </article>
             ))}
           </div>
         ) : (
-          <EmptyState description="Bấm '+ Thêm camera' để khai báo camera đầu tiên." icon={Camera} title="Chưa có camera" />
+          <EmptyState description="Bấm 'Thêm camera' để khai báo camera đầu tiên." icon={Camera} title="Chưa có camera" />
         )}
       </section>
 
@@ -746,7 +762,10 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
           <h2 style={{ margin: 0, fontSize: 18 }}>Đường đi giữa các camera (Topology)</h2>
           <span className="muted-hint">Nếu hai camera cùng ghi hình một đoạn đường, bạn có thể nhập số âm ở ô “Sớm nhất”.</span>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <input className="in" onChange={(e) => setSiteId(e.target.value)} style={{ width: 150 }} value={siteId} />
+            <input aria-label="Site" className="in" list="camera-site-options" onChange={(e) => setSiteId(e.target.value)} placeholder="Chọn hoặc gõ site" style={{ width: 150 }} value={siteId} />
+            <datalist id="camera-site-options">
+              {sites.map((site) => <option key={site} value={site} />)}
+            </datalist>
             <button className="btn btn-sm" disabled={cameras.length < 2} onClick={handleAddRoute} type="button">
               <Plus size={13} /> Thêm đường đi
             </button>
