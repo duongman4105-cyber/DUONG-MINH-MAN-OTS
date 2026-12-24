@@ -243,7 +243,7 @@ export default function MainOverviewPage({
                 const prog = b.uploaded_jobs ? Math.round((b.done_jobs / b.uploaded_jobs) * 100) : 0;
                 return (
                   <button className="batch-mini" key={b.batch_id} onClick={() => onOpenBatch(b.batch_id)} type="button">
-                    <div style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+                    <div style={{ minWidth: 0, textAlign: "left" }}>
                       <strong style={{ display: "block", fontSize: 14 }}>{b.name || b.batch_id}</strong>
                       <span style={{ fontSize: 12.5, color: "#66758c" }}>
                         {b.uploaded_jobs || 0}/{b.total_jobs || 0} video · {formatDate(b.created_at)}

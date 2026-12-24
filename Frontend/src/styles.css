@@ -59,8 +59,17 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .mtmct-logo-sidebar .mtmct-wordmark strong { color: #f5d47d; font-size: 16px; font-weight: 700; letter-spacing: .07em; line-height: 1.1; }
 .mtmct-logo-sidebar .mtmct-wordmark span { color: #aebbd0; font-size: 8.5px; font-weight: 700; letter-spacing: .04em; line-height: 1.3; }
 
+/* The menu scrolls on short screens; the status cards stay pinned above the account footer. */
 .sidebar-scroll-area {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.sidebar-scroll-area > :not(.side-nav) { flex: none; }
+.side-nav {
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
@@ -68,8 +77,8 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
   scrollbar-width: thin;
   scrollbar-color: rgba(255,255,255,.22) transparent;
 }
-.sidebar-scroll-area::-webkit-scrollbar { width: 5px; }
-.sidebar-scroll-area::-webkit-scrollbar-thumb { border-radius: 5px; background: rgba(255,255,255,.22); }
+.side-nav::-webkit-scrollbar { width: 5px; }
+.side-nav::-webkit-scrollbar-thumb { border-radius: 5px; background: rgba(255,255,255,.22); }
 
 .side-nav { display: flex; flex-direction: column; gap: 6px; }
 .nav-item {
@@ -94,6 +103,11 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .nav-item span:nth-child(2) { flex: 1; }
 .nav-count { padding: 2px 8px; border-radius: 10px; background: rgba(255,255,255,.16); color: #e4efff; font-size: 11.5px; font-weight: 700; }
 .nav-count-warn { background: #f79009; color: #101828; }
+@media (max-height: 860px) {
+  .side-nav { gap: 3px; }
+  .nav-item { min-height: 38px; padding-block: 7px; }
+  .brand { padding-bottom: 10px; }
+}
 
 .system-card { margin: 12px 2px 8px; padding: 9px 11px; border: 1px solid rgba(255,255,255,.1); border-radius: 9px; background: rgba(255,255,255,.04); }
 .system-card-top { display: flex; align-items: center; gap: 7px; color: #e6eefb; font-size: 12.5px; font-weight: 700; }
@@ -182,6 +196,8 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .panel h2 { margin: 0; font-size: 18px; color: #1e2d48; }
 .panel-desc { margin: 0; color: #5b6672; font-size: 14.5px; }
 .text-button { border: 0; background: transparent; color: #2874e8; font-size: 14px; font-weight: 700; padding: 0; }
+.panel-heading > .text-button { flex: none; white-space: nowrap; }
+.panel-heading > h2 { min-width: 0; }
 
 .lbl { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 700; color: #5b6672; letter-spacing: .03em; text-transform: uppercase; }
 .in { width: 100%; min-height: 40px; padding: 0 12px; border: 1px solid #d0d7e2; border-radius: 8px; background: #fff; color: #17233c; font-size: 14.5px; }
@@ -192,6 +208,11 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .seg-btn + .seg-btn { border-left: 1px solid #d0d7e2; }
 .seg-btn:hover:not(.on) { background: #f8fbff; }
 .seg-btn.on { background: var(--blue); color: #fff; }
+.seg-btn { white-space: nowrap; }
+@media (max-width: 480px) {
+  .seg-group { max-width: 100%; }
+  .seg-btn { flex: 1 1 auto; padding: 0 9px; font-size: 13px; }
+}
 
 .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .metric-card { padding: 16px 18px; border: 1px solid #e6ecf4; border-radius: 12px; background: #fff; box-shadow: var(--shadow); }
@@ -217,8 +238,9 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .vc-more { width: 52px; height: 54px; border-radius: 6px; background: #eef1f4; border: 1px dashed #b9c3cf; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 12px; }
 .plate-chip { background: #f2f4f7; padding: 2px 8px; border-radius: 6px; font-size: 13px; font-weight: 700; }
 
-.batch-mini { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e9eef5; border-radius: 9px; background: #fafcff; width: 100%; }
+.batch-mini { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid #e9eef5; border-radius: 9px; background: #fafcff; width: 100%; }
 .batch-mini:hover { border-color: #2874e8; background: #f2f7ff; }
+.batch-mini .mini-progress-track { grid-column: 1 / -1; width: 100%; }
 .mini-progress-track { width: 72px; height: 6px; border-radius: 99px; background: #e6ecf4; overflow: hidden; flex: none; }
 .mini-progress-track i { display: block; height: 100%; background: #2874e8; border-radius: 99px; }
 
@@ -254,6 +276,12 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .quality-history .data-table th { background: #f7f9fc; }
 /* Version names (engine 0.3.x) stay on one line. */
 .quality-history .data-table td:first-child { white-space: nowrap; }
+/* The history table scrolls inside its card, so headers stay on one line. */
+.quality-history .data-table th { white-space: nowrap; }
+/* Camera codes in the route table must stay readable; the table scrolls instead of squeezing. */
+.route-table { min-width: 660px; }
+.route-table select.in { min-width: 104px; }
+.route-table th { white-space: nowrap; }
 
 /* === SEARCH, JOURNEY, REVIEW, TABLES === */
 .pill-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 11px; border: 1px solid #d0d7e2; border-radius: 99px; background: #fff; color: #17233c; font-size: 13px; font-weight: 600; }
@@ -299,6 +327,10 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .review-comparison { display: grid; gap: 16px; padding: 18px; }
 .review-vehicle { display: grid; gap: 10px; padding: 14px; }
 .review-camera-name { display: inline-block; max-width: 100%; }
+/* On phones each card already names its camera, so the button keeps to one line. */
+@media (max-width: 480px) {
+  .review-camera-name { display: none; }
+}
 .review-crop-button { min-width: 0; width: 100%; }
 .review-decisions { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 10px; border-top: 1px solid #eef1f4; }
 .compare-pair-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }

@@ -348,6 +348,7 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
                       <span>Loại: <b>{labelVehicleType(item.ev?.vehicle_type)}</b> · Màu: <b>{labelColor(item.ev?.color)}</b></span>
                     </div>
                     <button
+                      aria-label={`Xem video ${item.cam}`}
                       className="btn btn-sm"
                       disabled={!item.job?.video_id}
                       onClick={() => {

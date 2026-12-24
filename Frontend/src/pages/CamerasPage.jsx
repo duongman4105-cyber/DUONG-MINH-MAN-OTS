@@ -774,7 +774,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         </div>
         {routes.length ? (
           <div className="table-scroll">
-            <table className="data-table">
+            <table className="data-table route-table">
               <thead>
                 <tr><th>Từ camera</th><th>Đến camera</th><th>Sớm nhất (s)</th><th>Muộn nhất (s)</th><th>Nhìn chung đoạn đường</th><th>Thao tác</th></tr>
               </thead>

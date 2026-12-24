@@ -117,7 +117,7 @@ export default function UserHomePage({
           <div className="panel-heading">
             <h2>Phương tiện đi qua nhiều điểm quan sát</h2>
             <button className="text-button" onClick={() => onGoSearch("")} type="button">
-              Mở trang Tìm kiếm <ArrowRight size={14} />
+              Xem tất cả <ArrowRight size={14} />
             </button>
           </div>
           {multiTracks.length ? (
