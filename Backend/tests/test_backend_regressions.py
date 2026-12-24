@@ -1444,5 +1444,210 @@ class BatchSummaryTests(unittest.TestCase):
         self.assertEqual(empty["camera_count"], 0)
 
 
+class BatchMatchOptionsTests(unittest.TestCase):
+    def setUp(self):
+        test_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        models.Base.metadata.create_all(bind=test_engine)
+        self.addCleanup(test_engine.dispose)
+        self.Session = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+        self.db = self.Session()
+        self.addCleanup(self.db.close)
+        self.admin = models.User(username="options-admin", password_hash="unused", role="admin", is_active=True)
+        self.db.add_all([self.admin, models.Camera(cam_id="OPT1", cam_name="Camera 1")])
+        self.db.commit()
+        self.request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+
+    def add_done_batch(self, batch_id, match_options=None, match_status="done"):
+        self.db.add(models.Batch(
+            batch_id=batch_id, total_jobs=1, is_sealed=True,
+            match_status=match_status, match_options=match_options,
+        ))
+        self.db.add(models.Job(
+            job_id=f"{batch_id}-job", batch_id=batch_id, video_id=f"{batch_id}-video",
+            camera_id="OPT1", start_time="2026-11-26T13:09:00.000+07:00", status="done",
+        ))
+        self.db.commit()
+
+    def capture_matching(self):
+        calls = []
+
+        def fake_execute(db, batch_id, match_options=None):
+            calls.append(match_options)
+            batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
+            batch.match_status = "done"
+            db.commit()
+            return {"match_run_id": 1, "run_version": 1, "summary": {}}
+
+        patcher = patch("main._execute_versioned_matching", side_effect=fake_execute)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def run_background(self, batch_id):
+        with patch("main.SessionLocal", self.Session):
+            main._run_versioned_match_background(batch_id)
+
+    def stored_options(self, batch_id):
+        with self.Session() as db:
+            return db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first().match_options
+
+    def call_match_api(self, batch_id, body):
+        """Send POST /batches/{id}/match through the ASGI app so request validation runs."""
+        main.app.dependency_overrides[get_db] = lambda: (yield self.Session())
+        main.app.dependency_overrides[main.require_admin] = lambda: self.admin
+        self.addCleanup(main.app.dependency_overrides.clear)
+        payload = b"" if body is None else json.dumps(body).encode()
+        headers = [(b"host", b"testserver")]
+        if body is not None:
+            headers.append((b"content-type", b"application/json"))
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+            "scheme": "http", "path": f"/api/v1/batches/{batch_id}/match", "raw_path": b"",
+            "query_string": b"", "headers": headers, "client": ("127.0.0.1", 1234),
+            "server": ("testserver", 80), "root_path": "",
+        }
+        messages = [{"type": "http.request", "body": payload, "more_body": False}]
+        sent = []
+
+        async def receive():
+            return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        asyncio.run(main.app(scope, receive, send))
+        status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+        body_bytes = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return status, json.loads(body_bytes or b"null")
+
+    def test_legacy_batch_without_options_matches_with_previous_parameters(self):
+        self.add_done_batch("legacy-batch", match_options=None, match_status="matching")
+        calls = self.capture_matching()
+
+        self.run_background("legacy-batch")
+        status, _ = self.call_match_api("legacy-batch", None)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(calls, [{}, {}])
+        views, routes, overlaps, models_used = {"OPT1": "front"}, [], [], ["fastreid_sbs_r50ibn_veri"]
+        before_auto = build_matching_config({}, views, routes, overlaps, models_used)
+        before_manual = build_matching_config(
+            schemas.MatchRunRequest().model_dump(exclude_none=True), views, routes, overlaps, models_used
+        )
+        for options in calls:
+            config = build_matching_config(options, views, routes, overlaps, models_used)
+            self.assertEqual(config, before_auto)
+            self.assertEqual(config, before_manual)
+        self.assertIsNone(self.stored_options("legacy-batch"))
+
+    def test_batch_options_are_saved_on_create_and_reach_auto_matching(self):
+        options = {
+            "mode": "hybrid", "type_mode": "strict", "max_gap_s": 45, "mutual_enabled": False,
+            "plate_enabled": True, "same_view_thr_auto": 0.7, "same_view_thr_candidate": 0.5,
+            "cross_view_thr_auto": 0.8, "cross_view_thr_candidate": 0.6,
+        }
+        created = main.create_batch(
+            schemas.BatchCreate(batch_id="own-options", total_jobs=1, match_options=options),
+            self.request, current_user=self.admin, db=self.db,
+        )
+        self.assertEqual(created["match_options"], options)
+        self.assertEqual(self.stored_options("own-options"), options)
+        without = main.create_batch(
+            schemas.BatchCreate(batch_id="no-options", total_jobs=1),
+            self.request, current_user=self.admin, db=self.db,
+        )
+        self.assertIsNone(without["match_options"])
+
+        self.db.add(models.Job(
+            job_id="own-job", batch_id="own-options", video_id="own-video",
+            camera_id="OPT1", start_time="2026-11-26T13:09:00.000+07:00", status="done",
+        ))
+        batch = self.db.query(models.Batch).filter(models.Batch.batch_id == "own-options").first()
+        batch.match_status = "matching"
+        self.db.commit()
+        calls = self.capture_matching()
+
+        self.run_background("own-options")
+
+        self.assertEqual(calls, [options])
+        config = build_matching_config(calls[0], {}, [], [], [])
+        self.assertEqual(config["max_gap_s"], 45)
+        self.assertEqual(config["type"], "strict")
+        self.assertIs(config["mutual"]["enabled"], False)
+        self.assertIs(config["plate"]["enabled"], True)
+        self.assertEqual(config["hybrid"]["cross_view"]["thr_candidate"], 0.6)
+        detail = main.get_batch_status("own-options", current_user=self.admin, db=self.db)
+        self.assertEqual(detail["match_options"], options)
+
+    def test_manual_match_without_body_uses_batch_options_and_body_replaces_them(self):
+        saved = {"mode": "hybrid", "plate_enabled": False, "max_gap_s": 40}
+        self.add_done_batch("manual-batch", match_options=saved)
+        calls = self.capture_matching()
+
+        status, _ = self.call_match_api("manual-batch", None)
+        self.assertEqual(status, 200)
+        self.assertEqual(calls[-1], saved)
+
+        status, _ = self.call_match_api("manual-batch", {"max_gap_s": 50, "same_view_thr_auto": 0.6})
+        self.assertEqual(status, 200)
+        self.assertEqual(calls[-1]["max_gap_s"], 50)
+        self.assertEqual(self.stored_options("manual-batch"), calls[-1])
+
+        status, _ = self.call_match_api("manual-batch", None)
+        self.assertEqual(calls[-1]["max_gap_s"], 50)
+
+    def test_invalid_body_is_rejected_and_keeps_saved_options(self):
+        saved = {"mode": "hybrid", "plate_enabled": False, "max_gap_s": 40}
+        self.add_done_batch("invalid-body", match_options=saved)
+        calls = self.capture_matching()
+
+        status, _ = self.call_match_api(
+            "invalid-body", {"same_view_thr_auto": 0.5, "same_view_thr_candidate": 0.5}
+        )
+
+        self.assertEqual(status, 422)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.stored_options("invalid-body"), saved)
+
+    def test_failed_run_with_new_body_keeps_saved_options(self):
+        saved = {"mode": "hybrid", "plate_enabled": False, "max_gap_s": 40}
+        self.add_done_batch("failed-run", match_options=saved)
+
+        with patch("main._execute_versioned_matching", side_effect=ValueError("Thiếu JSON gốc")):
+            status, _ = self.call_match_api("failed-run", {"max_gap_s": 90})
+
+        self.assertEqual(status, 422)
+        self.assertEqual(self.stored_options("failed-run"), saved)
+
+    def test_create_batch_rejects_invalid_match_options(self):
+        with self.assertRaises(ValueError):
+            schemas.BatchCreate(match_options={"cross_view_thr_auto": 0.4, "cross_view_thr_candidate": 0.6})
+
+    def test_match_options_migration_can_run_twice(self):
+        test_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        self.addCleanup(test_engine.dispose)
+        with test_engine.begin() as connection:
+            connection.execute(text("CREATE TABLE Batches (batch_id VARCHAR(64) PRIMARY KEY)"))
+            connection.execute(text("INSERT INTO Batches (batch_id) VALUES ('old-batch')"))
+
+        with patch("database.engine", test_engine):
+            database.migrate_v220_columns()
+            database.migrate_v220_columns()
+
+        columns = {column["name"] for column in inspect(test_engine).get_columns("Batches")}
+        self.assertIn("match_options", columns)
+        with test_engine.connect() as connection:
+            value = connection.execute(text("SELECT match_options FROM Batches WHERE batch_id = 'old-batch'")).scalar()
+        self.assertIsNone(value)
+
+
 if __name__ == "__main__":
     unittest.main()

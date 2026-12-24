@@ -27,6 +27,7 @@ def migrate_v220_columns() -> None:
         "Batches": {
             "site_id": "VARCHAR(64) NULL",
             "topology_version_id": "INTEGER NULL",
+            "match_options": "JSON NULL",
         },
         "Jobs": {
             "camera_config_version_id": "INTEGER NULL",

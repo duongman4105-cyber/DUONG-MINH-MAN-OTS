@@ -11,14 +11,6 @@ class CameraCreate(BaseModel):
     status: str = "active"
 
 
-class BatchCreate(BaseModel):
-    batch_id: Optional[str] = None
-    name: Optional[str] = None
-    total_jobs: int = Field(default=3, ge=1, le=20)
-    site_id: Optional[str] = Field(default=None, max_length=64)
-    topology_version_id: Optional[int] = Field(default=None, ge=1)
-
-
 class CameraConfigCreate(BaseModel):
     view: Literal["front", "rear", "unknown"] = "unknown"
     frame_width: int = Field(..., ge=1, le=32768)
@@ -98,6 +90,16 @@ class MatchRunRequest(BaseModel):
                     f"{view_name}_thr_candidate phải nhỏ hơn {view_name}_thr_auto."
                 )
         return self
+
+
+class BatchCreate(BaseModel):
+    batch_id: Optional[str] = None
+    name: Optional[str] = None
+    total_jobs: int = Field(default=3, ge=1, le=20)
+    site_id: Optional[str] = Field(default=None, max_length=64)
+    topology_version_id: Optional[int] = Field(default=None, ge=1)
+    # Declared after MatchRunRequest so the same threshold checks apply.
+    match_options: Optional[MatchRunRequest] = None
 
 
 class JobNextRequest(BaseModel):

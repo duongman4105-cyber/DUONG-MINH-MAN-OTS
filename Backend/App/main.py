@@ -542,7 +542,7 @@ def _run_versioned_match_background(batch_id: str) -> None:
                 )
                 if not batch or batch.match_status != "matching":
                     return
-                _execute_versioned_matching(db, batch_id)
+                _execute_versioned_matching(db, batch_id, batch.match_options or {})
             except Exception as error:
                 db.rollback()
                 batch = db.query(models.Batch).filter(models.Batch.batch_id == batch_id).first()
@@ -1227,6 +1227,11 @@ def create_batch(
         total_jobs=req.total_jobs,
         is_sealed=False,
         match_status="waiting",
+        match_options=(
+            req.match_options.model_dump(exclude_none=True)
+            if req.match_options is not None
+            else None
+        ),
     )
     db.add(batch)
     log_audit(
@@ -1246,6 +1251,7 @@ def create_batch(
         "site_id": batch.site_id,
         "topology_version_id": batch.topology_version_id,
         "match_status": batch.match_status,
+        "match_options": batch.match_options,
     }
 
 
@@ -1285,7 +1291,7 @@ def seal_batch(
 def trigger_batch_match_manually(
     batch_id: str,
     request: Request,
-    req: schemas.MatchRunRequest = schemas.MatchRunRequest(),
+    req: Optional[schemas.MatchRunRequest] = None,
     current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -1312,12 +1318,27 @@ def trigger_batch_match_manually(
             raise HTTPException(status_code=409, detail="Batch đang được ghép.")
         batch.match_status = "matching"
         batch.match_error = None
-        log_audit(db, action="MANUAL_MATCH_BATCH", user=current_user, target_type="batch", target_id=batch_id, request=request)
+        # No body: rerun with the batch's own options. A body replaces them, and is
+        # stored in the same commit as the new run, so a failed run keeps the old ones.
+        if req is None:
+            match_options = dict(batch.match_options or {})
+        else:
+            match_options = req.model_dump(exclude_none=True)
+            batch.match_options = match_options
+        log_audit(
+            db,
+            action="MANUAL_MATCH_BATCH",
+            user=current_user,
+            target_type="batch",
+            target_id=batch_id,
+            detail={"match_options": match_options, "options_changed": req is not None},
+            request=request,
+        )
         try:
             result = _execute_versioned_matching(
                 db,
                 batch_id,
-                req.model_dump(exclude_none=True),
+                match_options,
             )
         except ValueError as error:
             db.rollback()
@@ -1409,6 +1430,7 @@ def get_batch_status(
         "match_status": batch.match_status,
         "match_summary": batch.match_summary,
         "match_error": batch.match_error,
+        "match_options": batch.match_options,
         "jobs": [
             {
                 "job_id": j.job_id,

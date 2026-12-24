@@ -78,6 +78,8 @@ class Batch(Base):
     match_status = Column(String(20), default="waiting", index=True)  # waiting | matching | done | failed
     match_summary = Column(JSON, nullable=True)
     match_error = Column(Text, nullable=True)
+    # Cross-camera matching options chosen for this batch; NULL means the backend defaults.
+    match_options = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=now_vn_naive)
     updated_at = Column(DateTime, default=now_vn_naive, onupdate=now_vn_naive)
 
