@@ -815,7 +815,11 @@ export default function App() {
                   setMatchSettings(next);
                   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch {}
                 }}
-                onAskConfirm={(cfg) => setConfirmDlg({ ...cfg, onOk: async () => { setConfirmDlg(null); await cfg.onOk?.(); } })}
+                onAskConfirm={(cfg) => setConfirmDlg({
+                  ...cfg,
+                  onOk: async () => { setConfirmDlg(null); await cfg.onOk?.(); },
+                  onCancel: () => { setConfirmDlg(null); cfg.onCancel?.(); },
+                })}
                 onNotify={notify}
                 onOpenReview={(batchId) => navigateTo("review", batchId)}
                 onOpenVideo={openVideoModal}
@@ -879,7 +883,11 @@ export default function App() {
         body={confirmDlg?.body}
         danger={Boolean(confirmDlg?.danger)}
         okLabel={confirmDlg?.ok}
-        onCancel={() => setConfirmDlg(null)}
+        onCancel={() => {
+          const onCancel = confirmDlg?.onCancel;
+          setConfirmDlg(null);
+          onCancel?.();
+        }}
         onConfirm={() => confirmDlg?.onOk?.()}
         open={Boolean(confirmDlg)}
         title={confirmDlg?.title}
