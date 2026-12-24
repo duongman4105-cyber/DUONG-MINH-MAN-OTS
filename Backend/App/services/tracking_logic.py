@@ -28,14 +28,49 @@ MAX_CROPS_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 _batch_matching_locks: Dict[str, Any] = {}
 _batch_matching_locks_guard = threading.Lock()
 
+# Giống app (runner_lib.keep_for_matching): chỉ ghép xe đang chạy và có mặt ít nhất 1,5 giây
+MATCH_PREFILTER = {"moving_only": True, "min_duration_s": 1.5}
+
+
+def prefilter_reason(
+    tracklet: Dict[str, Any],
+    prefilter: Dict[str, Any] = MATCH_PREFILTER,
+) -> Optional[str]:
+    """Lý do không đưa tracklet vào ghép: "dung_yen", "qua_ngan"; None = được ghép."""
+    if prefilter.get("moving_only", True) and not tracklet.get("is_moving"):
+        return "dung_yen"
+    if (tracklet.get("duration_s") or 0) < prefilter.get("min_duration_s", 1.5):
+        return "qua_ngan"
+    return None
+
+
+def _prefilter_skips(json_paths: List[str]) -> Dict[Tuple[str, Any], str]:
+    skips: Dict[Tuple[str, Any], str] = {}
+    for path in json_paths:
+        with open(path, encoding="utf-8") as json_file:
+            payload = json.load(json_file)
+        for tracklet in payload.get("tracklets") or []:
+            reason = prefilter_reason(tracklet)
+            if reason:
+                skips[(str(path), tracklet.get("tracklet_id"))] = reason
+    return skips
+
 
 def run_engine_matching(
     json_paths: List[str],
     config_dict: Dict[str, Any],
     decisions_path: Optional[str],
 ) -> Dict[str, Any]:
-    """Run matching over original engine JSON files and return the match-1.0 result."""
-    tracklets = load_tracklets(json_paths)
+    """Run matching over original engine JSON files and return the match-1.0 result.
+
+    Tracklets that are stationary or shorter than 1.5 s are left out, as the app does.
+    """
+    skips = _prefilter_skips(json_paths)
+    tracklets = [
+        tracklet
+        for tracklet in load_tracklets(json_paths)
+        if (tracklet["src"], tracklet["tracklet_id"]) not in skips
+    ]
     if decisions_path:
         with open(decisions_path, encoding="utf-8") as decisions_file:
             decisions = json.load(decisions_file)
@@ -47,6 +82,9 @@ def run_engine_matching(
         raise ValueError(f"Lỗi cấu hình hoặc vector Re-ID: {error}") from error
     if result.get("schema") != "match-1.0":
         raise ValueError("Kết quả Matcher không đúng schema match-1.0.")
+    reasons = list(skips.values())
+    result["summary"]["loc_dung_yen"] = reasons.count("dung_yen")
+    result["summary"]["loc_qua_ngan"] = reasons.count("qua_ngan")
     return result
 
 
