@@ -12,8 +12,8 @@ export function ModelsPage() {
       name: "G3.10 Traffic v2",
       file: "best.pt",
       classes: "Ô tô, Xe máy, Xe tải, Xe buýt, Biển số",
-      metric: "89,6% mAP50 (valid) · 64,5% (test khó)",
-      note: "Tăng +10,2% mAP50 trên valid (ô tô 97,8%, xe máy 94,5%, biển 96,8%).",
+      metric: "89,6% mAP50 tập kiểm định · 64,5% bộ thử khó",
+      note: "Tăng 10,2% mAP50 trên tập kiểm định: ô tô 97,8%, xe máy 94,5%, biển 96,8%.",
       when: "28/11/2026",
       by: "An",
       active: true,
@@ -22,8 +22,8 @@ export function ModelsPage() {
       id: "best_v1",
       name: "G3.10 Traffic v1",
       file: "best_v1.pt",
-      classes: "Ô tô, Xe máy, Xe tải, Biển số (thiếu xe buýt)",
-      metric: "79,4% mAP50 (valid) · 36,5% (test khó)",
+      classes: "Ô tô, Xe máy, Xe tải, Biển số; thiếu xe buýt",
+      metric: "79,4% mAP50 tập kiểm định · 36,5% bộ thử khó",
       note: "Bản huấn luyện đầu.",
       when: "20/11/2026",
       by: "An",
@@ -33,7 +33,7 @@ export function ModelsPage() {
       id: "yolov8n",
       name: "Mô hình gốc YOLO",
       file: "yolov8n.pt",
-      classes: "Ô tô, Xe máy, Xe tải, Xe buýt (không nhận biển số)",
+      classes: "Ô tô, Xe máy, Xe tải, Xe buýt; không nhận biển số",
       metric: "Chưa đánh giá",
       note: "Mô hình cơ sở.",
       when: "10/11/2026",
@@ -86,7 +86,7 @@ export function ModelsPage() {
                 <td className="nowrap">{m.when}<span className="table-subtext">{m.by}</span></td>
                 <td className="nowrap">
                   {m.active ? (
-                    <strong style={{ color: "#2874e8" }}>Đang vận hành (Worker)</strong>
+                    <strong style={{ color: "#2874e8" }}>Đang dùng</strong>
                   ) : (
                     <span className="muted-hint">Bản đối chứng</span>
                   )}
@@ -98,10 +98,10 @@ export function ModelsPage() {
       </section>
 
       <section className="card" style={{ padding: 18, display: "grid", gap: 10 }}>
-        <h2 style={{ margin: 0, fontSize: 17 }}>Lưu ý tải trọng số (.pt)</h2>
+        <h2 style={{ margin: 0, fontSize: 17 }}>Lưu ý khi tải file trọng số .pt</h2>
         <div className="inline-warn">
           <Upload size={15} />
-          <span>Chỉ tải file .pt do nhóm tự huấn luyện (best.pt) lên Kaggle Worker hoặc Backend từ nguồn tin cậy.</span>
+          <span>Chỉ tải file .pt do nhóm tự huấn luyện (best.pt) lên máy xử lý hoặc máy chủ, lấy từ nguồn tin cậy.</span>
         </div>
       </section>
     </div>
@@ -118,7 +118,7 @@ export function SettingsPage({ matchSettings, onSaveMatchSettings, onNotify }) {
       return;
     }
     onSaveMatchSettings(draft);
-    onNotify("Đã lưu cài đặt ghép xe (áp dụng khi bấm Chạy ghép Batch hoặc Duyệt ghép).");
+    onNotify("Đã lưu cài đặt ghép xe (áp dụng khi bấm Chạy ghép đa camera hoặc Duyệt ghép).");
   }
 
   return (
@@ -135,15 +135,15 @@ export function SettingsPage({ matchSettings, onSaveMatchSettings, onNotify }) {
           <label>
             <span className="lbl">Chế độ ghép</span>
             <select className="in" onChange={(e) => setDraft({ ...draft, mode: e.target.value })} value={draft.mode}>
-              <option value="hybrid">Hybrid (Engine 0.3.3 — Khuyên dùng)</option>
-              <option value="single">Single (1 model Re-ID)</option>
+              <option value="hybrid">Kết hợp 2 mô hình (khuyên dùng)</option>
+              <option value="single">Chỉ dùng 1 mô hình</option>
             </select>
           </label>
           <label>
             <span className="lbl">Loại xe khi ghép</span>
             <select className="in" onChange={(e) => setDraft({ ...draft, type_mode: e.target.value })} value={draft.type_mode}>
-              <option value="coarse">2 bánh / 4 bánh (Coarse)</option>
-              <option value="strict">Strict (Khớp chính xác loại)</option>
+              <option value="coarse">Chỉ phân biệt 2 bánh và 4 bánh</option>
+              <option value="strict">Khớp đúng loại xe</option>
               <option value="off">Tắt lọc loại xe</option>
             </select>
           </label>
@@ -175,7 +175,7 @@ export function SettingsPage({ matchSettings, onSaveMatchSettings, onNotify }) {
         <div style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
           <label className="cam-check-item">
             <input checked={Boolean(draft.mutual_enabled)} onChange={(e) => setDraft({ ...draft, mutual_enabled: e.target.checked })} type="checkbox" />
-            <span>Bật luật Chọn nhau (Mutual matching)</span>
+            <span>Chỉ ghép khi hai xe chọn nhau</span>
           </label>
           <label className="cam-check-item">
             <input checked={Boolean(draft.plate_enabled)} onChange={(e) => setDraft({ ...draft, plate_enabled: e.target.checked })} type="checkbox" />
@@ -191,20 +191,24 @@ export function SettingsPage({ matchSettings, onSaveMatchSettings, onNotify }) {
   );
 }
 
+function formatPercent(value) {
+  return `${value.toFixed(1).replace(".", ",")}%`;
+}
+
 export function QualityPage() {
   const kpis = [
-    { label: "Ghép camera đúng", value: "32/54", note: "7 cặp sai · engine 0.3.3", percent: 32 / 54 * 100, measure: "Tỷ lệ đúng trên mẫu" },
-    { label: "Đọc biển số (OCR)", value: "19/51", note: "12 ảnh rõ nhất · GPU 96 ms", percent: 19 / 51 * 100, measure: "Tỷ lệ đúng trên mẫu" },
+    { label: "Ghép xe giữa camera", value: "50/54", note: "nối được 50/54 cặp GT · cặp tự ghép đúng 96,6% (259 đúng / 9 sai) · engine 0.3.5", percent: 50 / 54 * 100, measure: "Tỷ lệ nối được" },
+    { label: "Đọc biển số", value: "19/51", note: "12 ảnh rõ nhất · GPU 96 ms", percent: 19 / 51 * 100, measure: "Tỷ lệ đúng trên mẫu" },
     { label: "Nhận màu xe", value: "30/54", note: "CAM1 ban ngày · CAM2/3 thiếu sáng", percent: 30 / 54 * 100, measure: "Tỷ lệ đúng trên mẫu" },
-    { label: "Detection · best.pt", value: "89,6%", unit: "mAP50", note: "Validation 89,6% · test khó 64,5%", percent: 89.6, measure: "mAP50 · validation" },
+    { label: "Nhận diện xe · best.pt", value: "89,6%", unit: "mAP50", note: "Tập kiểm định 89,6% · bộ thử khó 64,5%", percent: 89.6, measure: "mAP50 · tập kiểm định" },
   ];
 
   return (
     <div className="page-stack quality-page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">BENCHMARK · BỘ THỬ 26/11/2026</span>
-          <h1>Kết quả Benchmark thực nghiệm</h1>
+          <span className="eyebrow">BỘ THỬ 26/11/2026</span>
+          <h1>Chất lượng hệ thống</h1>
         </div>
       </div>
 
@@ -221,12 +225,12 @@ export function QualityPage() {
               {value}
               {unit && <>{" "}<span className="quality-kpi-unit">{unit}</span></>}
             </strong>
-            <div aria-label={`${measure}: ${percent.toFixed(1)}%`} className="quality-meter" role="img">
+            <div aria-label={`${measure}: ${formatPercent(percent)}`} className="quality-meter" role="img">
               <span style={{ width: `${percent}%` }} />
             </div>
             <div className="quality-kpi-foot">
               <span>{measure}</span>
-              <strong>{percent.toFixed(1)}%</strong>
+              <strong>{formatPercent(percent)}</strong>
             </div>
             <span className="quality-kpi-note">{note}</span>
           </article>
@@ -239,7 +243,7 @@ export function QualityPage() {
             <span className="panel-kicker">LỊCH SỬ THỬ NGHIỆM</span>
             <h2>So sánh phiên bản xử lý</h2>
           </div>
-          <span className="quality-history-tag">Cùng bộ benchmark</span>
+          <span className="quality-history-tag">Cùng bộ thử</span>
         </div>
         <div className="table-scroll">
           <table className="data-table">
@@ -247,15 +251,16 @@ export function QualityPage() {
             <tr>
               <th>Phiên bản</th>
               <th>Thay đổi chính</th>
-              <th>Cặp camera ghép đúng</th>
+              <th>Cặp camera nối được</th>
               <th>Biển số đúng</th>
               <th>Thời gian xử lý 3 video</th>
             </tr>
           </thead>
           <tbody>
+            <tr><td><strong>engine 0.3.5</strong></td><td>Thêm so người lái (Re-ID người) + lấy cặp ảnh giống nhất</td><td>50/54 · sai 9</td><td>Như 0.3.2</td><td>—</td></tr>
             <tr><td><strong>engine 0.3.3</strong></td><td>Thêm luật chọn nhau + lọc hướng nhìn</td><td>32/54 · sai 7</td><td>Như 0.3.2</td><td>≈ 18 phút</td></tr>
             <tr><td><strong>engine 0.3.2</strong></td><td>Đọc biển từ 12 ảnh rõ nhất trên GPU</td><td>—</td><td>19/51 · sai 6</td><td>≈ 18 phút</td></tr>
-            <tr><td><strong>engine 0.3.1</strong></td><td>Gộp khung trùng, giữ ID lâu hơn khi bị che</td><td>—</td><td>6/51 · sai 6</td><td>≈ 20 phút</td></tr>
+            <tr><td><strong>engine 0.3.1</strong></td><td>Gộp khung trùng, giữ mã xe lâu hơn khi bị che</td><td>—</td><td>6/51 · sai 6</td><td>≈ 20 phút</td></tr>
           </tbody>
           </table>
         </div>
@@ -294,7 +299,7 @@ export function UsersPage({ currentUser, onAskConfirm, onNotify }) {
       const username = form.username.trim();
       if (username.length < 3) return onNotify("Tên đăng nhập cần ít nhất 3 ký tự.", true);
       await createUser({ ...form, username });
-      onNotify(`Đã tạo tài khoản ${form.username} (${form.role}).`);
+      onNotify(`Đã tạo tài khoản ${form.username} · ${form.role === "admin" ? "Quản trị viên" : "Người dùng"}.`);
       setForm({ username: "", full_name: "", password: "", role: "user" });
       loadAll();
     } catch (err) {
@@ -335,7 +340,7 @@ export function UsersPage({ currentUser, onAskConfirm, onNotify }) {
       <div className="page-heading users-page-heading">
         <div>
           <span className="eyebrow">PHÂN QUYỀN &amp; KIỂM TOÁN</span>
-          <h1>Người dùng &amp; Lịch sử thao tác</h1>
+          <h1>Người dùng &amp; lịch sử thao tác</h1>
         </div>
         <div className="seg-group">
           <button className={`seg-btn ${tab === "users" ? "on" : ""}`} onClick={() => setTab("users")} type="button">

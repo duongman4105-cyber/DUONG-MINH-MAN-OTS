@@ -400,7 +400,7 @@ function VideoTile({
         <div className="video-stage-top">
           <span>{job.camera_id}{job.view && job.view !== "unknown" ? ` · ${labelView(job.view)}` : ""}</span>
         </div>
-        <span className="video-stage-frame">frame {String(Math.round(currentTrackSeconds * fps)).padStart(4, "0")}</span>
+        <span className="video-stage-frame">khung {String(Math.round(currentTrackSeconds * fps)).padStart(4, "0")}</span>
         <span className="video-stage-clock">{clock(camClock)}</span>
         {!hasFrame && src && <div className="video-no-frame">Chưa có hình tại thời điểm này</div>}
         {isAdmin && src && (
@@ -421,7 +421,7 @@ function VideoTile({
         </div>
         {!hasBoxes && (
           <div className="video-legacy-footer">
-            <span className="video-legacy-badge">Đợt cũ chưa có khung từng frame (cần engine 0.3.6)</span>
+            <span className="video-legacy-badge">Đợt cũ: chưa có khung xe theo từng khung hình</span>
             {fallbackPresence.length > 0 && (
               <div aria-label="Xe hiện diện trong video" className="video-presence-chips">
                 {fallbackPresence.map((track) => {
@@ -441,7 +441,7 @@ function VideoTile({
                         }
                       }}
                       style={{ "--track-color": trackColor(track) }}
-                      title={isAdmin ? (sampleBox ? `${id} · tới frame ${sampleBox.frame}` : id) : undefined}
+                      title={isAdmin ? (sampleBox ? `${id} · tới khung hình ${sampleBox.frame}` : id) : undefined}
                       type="button"
                     >
                       {vehicleLabel(track)}
@@ -837,8 +837,8 @@ export default function VideosPage({
                 {playing ? <Pause size={15} /> : <Play size={15} />}
                 {playing ? "Dừng" : "Phát"}
               </button>
-              <button aria-label="Lùi một frame" className="btn btn-sm" disabled={playing} onClick={() => stepFrame(-1)} type="button">◀ 1</button>
-              <button aria-label="Tiến một frame" className="btn btn-sm" disabled={playing} onClick={() => stepFrame(1)} type="button">1 ▶</button>
+              <button aria-label="Lùi một khung hình" className="btn btn-sm" disabled={playing} onClick={() => stepFrame(-1)} type="button">◀ 1</button>
+              <button aria-label="Tiến một khung hình" className="btn btn-sm" disabled={playing} onClick={() => stepFrame(1)} type="button">1 ▶</button>
               <select aria-label="Tốc độ phát" className="in video-speed" onChange={(event) => setSpeed(Number(event.target.value))} value={speed}>
                 {[0.5, 1, 1.5, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
               </select>
@@ -928,7 +928,7 @@ export default function VideosPage({
                       <dt>Thời gian</dt>
                       <dd>{clock(timestampMs(selectedTrack.t_start))} – {clock(timestampMs(selectedTrack.t_end))}</dd>
                     </div>
-                    <div><dt>Độ dài</dt><dd>{Number.isFinite(duration) ? `${duration.toLocaleString("vi-VN", { maximumFractionDigits: 1 })} s` : "—"}{Number.isFinite(frameCount) ? ` · ${frameCount} frame` : ""}</dd></div>
+                    <div><dt>Độ dài</dt><dd>{Number.isFinite(duration) ? `${duration.toLocaleString("vi-VN", { maximumFractionDigits: 1 })} s` : "—"}{Number.isFinite(frameCount) ? ` · ${frameCount} khung hình` : ""}</dd></div>
                     <div><dt>Vào → ra</dt><dd>{edgeLabel(selectedTrack.entry_edge)} → {edgeLabel(selectedTrack.exit_edge)}</dd></div>
                     <div><dt>Màu</dt><dd>{labelColor(selectedTrack.color)}{selectedTrack.color_conf != null ? ` · ${(Number(selectedTrack.color_conf) * 100).toFixed(0)}%` : ""}</dd></div>
                     <div><dt>Biển số</dt><dd>{selectedTrack.plate_text || "Chưa đọc được biển"}</dd></div>

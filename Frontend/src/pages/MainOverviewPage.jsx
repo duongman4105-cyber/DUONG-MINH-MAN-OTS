@@ -159,13 +159,13 @@ export default function MainOverviewPage({
           <div className="panel-heading">
             <div>
               <span className="panel-kicker">QUY TRÌNH 3 BƯỚC</span>
-              <h2>Tạo Batch rồi tải video</h2>
+              <h2>Tạo đợt rồi tải video</h2>
             </div>
             <span className="soft-icon"><CloudUpload size={18} /></span>
           </div>
           <div className="overview-actions">
             <button className="btn pri" onClick={onOpenBatches} type="button">
-              + Mở quản lý Batch
+              + Mở trang Đợt video
             </button>
             <button className="btn btn-warn-soft" onClick={onOpenReview} type="button">
               Duyệt {formatCount(pendingCandidates)} cặp chờ

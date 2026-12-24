@@ -12,13 +12,31 @@ import { AuthImage, EmptyState, ErrorState, LoadingSkeleton, Modal, StatusBadge 
 import { labelColor, labelVehicleType } from "../lib/labels.js";
 import { formatTimeOnly } from "../lib/format.js";
 
-function shortTracklet(id) {
-  const suffix = /(?:^|_)(\d+)$/.exec(id || "");
-  return suffix ? "#" + suffix[1] : id || "—";
-}
-
 function matchScore(score) {
   return score != null && score !== "" && Number.isFinite(Number(score)) ? Number(score).toFixed(2) : "—";
+}
+
+// Plain-language reading of the internal match score; the raw number goes into the tooltip.
+function matchScoreText(score) {
+  if (score == null || score === "" || !Number.isFinite(Number(score))) return "—";
+  const value = Number(score);
+  if (value >= 1) return "Rất giống, nhưng xung đột với cặp khác";
+  if (value >= 0) return "Khá giống";
+  return "Ít giống";
+}
+
+function scoreTitle(score) {
+  const value = matchScore(score);
+  return value === "—" ? undefined : `Điểm ghép ${value}`;
+}
+
+// Vehicle type and time of the first vehicle in a pair; parts with no data are left out.
+function queueDetail(cand, evA) {
+  const rawType = evA?.vehicle_type || (Array.isArray(cand.vehicle_type) ? cand.vehicle_type[0] : cand.vehicle_type);
+  const parts = [];
+  if (rawType) parts.push(labelVehicleType(rawType));
+  if (evA?.timestamp) parts.push(formatTimeOnly(evA.timestamp));
+  return parts.length ? parts.join(" · ") : "—";
 }
 
 export default function ReviewPage({ batches, initialBatchId, pendingAllBatches, matchSettings, onRefreshGlobal, onOpenVideo, onAskConfirm, onNotify }) {
@@ -225,7 +243,7 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
             onClick={exportDecisionsCsv}
             type="button"
           >
-            <Download size={14} /> Xuất decisions.csv ({decisions.length})
+            <Download size={14} /> Xuất danh sách quyết định ({decisions.length})
           </button>
           <button className="btn pri" disabled={!batchId || saving} onClick={applyAllAndRematch} type="button">
             <Sparkles size={14} /> Áp dụng &amp; ghép lại
@@ -246,7 +264,7 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
               <option value="all">Tất cả</option>
             </select>
           </div>
-          <input className="in" type="search" placeholder="Global ID, camera, mã xe, biển số"
+          <input className="in" type="search" placeholder="Mã xe, camera, biển số"
             aria-label="Lọc cặp xe" value={term} onChange={(e) => setTerm(e.target.value)} />
           {loading ? (
             <LoadingSkeleton rows={4} />
@@ -260,15 +278,13 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
                   type="button"
                 >
                   <div className="review-row">
-                    <strong>{c.camera_a || "CAM A"} ↔ {c.camera_b || "CAM B"}</strong>
+                    <strong>{c.camera_a || "—"} → {c.camera_b || "—"}</strong>
                     <StatusBadge status={c.status} />
                   </div>
-                  <span style={{ fontSize: 12.5, color: "#5b6672" }}>
-                    <span title={c.tracklet_a}>{shortTracklet(c.tracklet_a)}</span>
-                    {" ↔ "}
-                    <span title={c.tracklet_b}>{shortTracklet(c.tracklet_b)}</span>
-                    {" · Điểm "}{matchScore(c.score)}
+                  <span className="table-subtext" title={`${c.tracklet_a || "—"} → ${c.tracklet_b || "—"}`}>
+                    {queueDetail(c, eventsMap.get(c.tracklet_a))}
                   </span>
+                  <span className="table-subtext" title={scoreTitle(c.score)}>{matchScoreText(c.score)}</span>
                 </button>
               ))}
             </div>
@@ -300,7 +316,7 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
                 </button>
               </div>
               <div className="review-summary">
-                <span>Điểm ghép <strong>{matchScore(current.score)}</strong></span>
+                <span title={scoreTitle(current.score)}>Mức giống <strong>{matchScoreText(current.score)}</strong></span>
                 <span>Lý do duyệt · {current.kind || "Chưa có thông tin"}</span>
                 {current.status !== "pending" && (
                   <button className="btn btn-sm" disabled={saving} onClick={() => undoDecision(current)} type="button">
@@ -315,7 +331,7 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
                 ].map((item) => (
                   <article className="card review-vehicle" key={item.side}>
                     <div className="review-row">
-                      <strong>{item.side} · {item.cam || "Camera"}</strong>
+                      <strong title={item.tracklet || undefined}>{item.side} · {item.cam || "Camera"}</strong>
                       <span className="plate-chip">{item.ev?.plate_text || "Chưa đọc biển"}</span>
                     </div>
                     <button
@@ -330,7 +346,6 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
                     <div style={{ fontSize: 13.5, color: "#5b6672", display: "grid", gap: 2 }}>
                       <span>Giờ xe qua <strong>{formatTimeOnly(item.ev?.timestamp)}</strong></span>
                       <span>Loại: <b>{labelVehicleType(item.ev?.vehicle_type)}</b> · Màu: <b>{labelColor(item.ev?.color)}</b></span>
-                      <span>Tracklet: <span className="review-tracklet">{item.tracklet}</span></span>
                     </div>
                     <button
                       className="btn btn-sm"

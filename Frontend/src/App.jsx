@@ -66,22 +66,22 @@ import VideosPage from "./pages/VideosPage.jsx";
 
 const ADMIN_NAV = [
   { id: "main", label: "Tổng quan quản trị", short: "Tổng quan", icon: LayoutDashboard },
-  { id: "batches", label: "Quản lý video", short: "Đợt video", icon: FileVideo2 },
-  { id: "search", label: "Truy vết phương tiện", short: "Tìm xe", icon: Search },
+  { id: "batches", label: "Đợt video", icon: FileVideo2 },
+  { id: "search", label: "Tìm xe", icon: Search },
   { id: "videos", label: "Xem video", icon: Video },
   { id: "events", label: "Nhật ký sự kiện", short: "Nhật ký", icon: FileText },
   { id: "review", label: "Duyệt ghép", icon: CheckSquare, badgeKey: "candidates" },
   { id: "my-reports", label: "Báo cáo ghép sai", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
-  { id: "cameras", label: "Cấu hình Camera & Topology", short: "Camera", icon: Camera },
+  { id: "cameras", label: "Camera và đường đi", short: "Camera", icon: Camera },
   { id: "models", label: "Mô hình nhận diện", short: "Mô hình", icon: Cpu },
   { id: "settings", label: "Cài đặt xử lý", short: "Cài đặt", icon: Sliders },
   { id: "quality", label: "Chất lượng hệ thống", short: "Chất lượng", icon: BarChart3 },
-  { id: "users", label: "Quản lý người dùng & Audit", short: "Người dùng", icon: UserPlus },
+  { id: "users", label: "Người dùng & lịch sử thao tác", short: "Người dùng", icon: UserPlus },
 ];
 
 const USER_NAV = [
   { id: "user-home", label: "Tổng quan tra cứu", short: "Tổng quan", icon: LayoutDashboard },
-  { id: "search", label: "Tìm kiếm phương tiện", short: "Tìm xe", icon: Search },
+  { id: "search", label: "Tìm xe", icon: Search },
   { id: "videos", label: "Xem video", icon: Video },
   { id: "events", label: "Nhật ký sự kiện", short: "Nhật ký", icon: FileText },
   { id: "my-reports", label: "Báo cáo của tôi", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
@@ -581,7 +581,7 @@ export default function App() {
               onTrigger={() => {
                 setConfirmDlg({
                   title: "Kích hoạt máy xử lý Kaggle?",
-                  body: "Khởi động Kaggle Worker để xử lý các đợt video đang chờ.",
+                  body: "Khởi động máy xử lý trên Kaggle để xử lý các đợt video đang chờ.",
                   ok: "Kích hoạt Kaggle",
                   onOk: async () => {
                     setConfirmDlg(null);
@@ -639,9 +639,9 @@ export default function App() {
           </div>
 
           <div className="topbar-actions">
-            <span className="server-state" title={apiConnected === false ? "Mất kết nối API" : "Máy chủ trực tuyến"}>
+            <span className="server-state" title={apiConnected === false ? "Mất kết nối máy chủ" : "Máy chủ trực tuyến"}>
               <span className={`live-dot ${apiConnected === false ? "live-dot-error" : ""}`} />
-              <span className="server-state-text">{apiConnected === false ? "Mất kết nối API" : "Máy chủ trực tuyến"}</span>
+              <span className="server-state-text">{apiConnected === false ? "Mất kết nối máy chủ" : "Máy chủ trực tuyến"}</span>
             </span>
             {isAdmin && (
               <span

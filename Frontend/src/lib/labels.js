@@ -91,15 +91,13 @@ export function labelStatus(v) {
   return STATUS_LABELS[v] || v || "—";
 }
 
-export function labelConfidence(score, isAdmin = false) {
+// Same wording for every role; callers may still pass a role flag.
+export function labelConfidence(score) {
   if (score == null || !Number.isFinite(Number(score))) {
     return { text: "Chưa đánh giá", tone: "neutral" };
   }
   if (Number(score) >= 0.7) {
     return { text: "Chắc chắn", tone: "ok" };
   }
-  return {
-    text: isAdmin ? "Cần xem lại" : "Có thể nhầm",
-    tone: "warn",
-  };
+  return { text: "Cần xem lại", tone: "warn" };
 }

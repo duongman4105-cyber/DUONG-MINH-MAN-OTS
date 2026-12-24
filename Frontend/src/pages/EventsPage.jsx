@@ -209,7 +209,6 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
                   <th className="nowrap">Camera</th>
                   <th className="nowrap">Biển số</th>
                   <th className="nowrap">Loại &amp; Màu</th>
-                  {isAdmin && <th className="nowrap events-col-admin">Global ID / Đợt</th>}
                   <th className="nowrap">Độ tin cậy</th>
                   <th />
                 </tr>
@@ -247,23 +246,16 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
                           <span className="table-subtext nowrap">{labelColor(ev.color)}</span>
                         </div>
                       </td>
-                      {isAdmin && (
-                        <td className="events-col-admin" data-label="Global ID / Đợt">
-                          <div>
-                            <strong>{ev.global_id || ev.vehicle_id || "—"}</strong>
-                            <span className="table-subtext">{ev.batch_id || "—"}</span>
-                          </div>
-                        </td>
-                      )}
                       <td data-label="Độ tin cậy">
                         <span className="nowrap" style={{ color: conf.tone === "ok" ? "#157347" : "#b45309", fontWeight: 700 }}>
-                          {ev.confidence_score != null ? `${Math.round(ev.confidence_score * 100)}% · ${conf.text}` : conf.text}
+                          {conf.text}
                         </span>
                       </td>
                       <td className="stack-actions">
                         <button
                           className="btn btn-sm"
                           onClick={() => onOpenJourneyByEvent(ev)}
+                          title={isAdmin && (ev.global_id || ev.vehicle_id) ? `Mã xe ${ev.global_id || ev.vehicle_id}` : undefined}
                           type="button"
                         >
                           Hành trình

@@ -280,6 +280,8 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .quality-history-heading h2 { margin: 4px 0 0; color: #17233c; font-size: 17px; }
 .quality-history-tag { padding: 5px 9px; border: 1px solid #e4eaf2; border-radius: 99px; color: #596a84; background: #f8fafc; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .quality-history .data-table th { background: #f7f9fc; }
+/* Version names (engine 0.3.x) stay on one line. */
+.quality-history .data-table td:first-child { white-space: nowrap; }
 
 /* === SEARCH, JOURNEY, REVIEW, TABLES === */
 .search-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 18px; align-items: start; }
@@ -341,7 +343,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .review-summary strong { color: #1d5bd6; font-variant-numeric: tabular-nums; }
 .review-comparison { display: grid; gap: 16px; padding: 18px; }
 .review-vehicle { display: grid; gap: 10px; padding: 14px; }
-.review-tracklet { font-size: 12.5px; word-break: break-all; }
 .review-camera-name { display: inline-block; max-width: 100%; }
 .review-crop-button { min-width: 0; width: 100%; }
 .review-decisions { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 10px; border-top: 1px solid #eef1f4; }
@@ -362,7 +363,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
   .review-layout .btn-sm { min-height: 40px; padding: 5px 7px; }
   .compare-pair-grid { gap: 8px; }
   .review-vehicle { padding: 8px; gap: 8px; }
-  .review-tracklet { display: block; line-height: 1.4; }
   .review-vehicle .review-row { flex-direction: column; align-items: flex-start; font-size: 14px; }
   .review-large-crop { height: min(43vw, 190px); }
   .review-decisions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -904,9 +904,8 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .events-filter > .btn { flex: none; align-self: flex-end; }
 /* Camera name keeps a minimum width so it never breaks word by word. */
 .events-cam { display: inline-block; min-width: 88px; }
-/* 701–1280 px: hide the admin Global ID / Đợt column and tighten cell padding. */
+/* 701–1280 px: tighter cell padding so the event table fits. */
 @media (min-width: 701px) and (max-width: 1280px) {
-  .events-table .events-col-admin { display: none; }
   .events-table th, .events-table td { padding-inline: 8px; }
 }
 

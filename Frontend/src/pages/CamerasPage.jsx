@@ -352,7 +352,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
       }
     } catch (error) {
       setRoutes([]);
-      setTopologyError(error.message || "Không tải được Topology.");
+      setTopologyError(error.message || "Không tải được đường đi giữa các camera.");
     }
   }, [siteId]);
 
@@ -413,7 +413,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
       return;
     }
     if (roiPoints.length > 0 && roiPoints.length < 3) {
-      onNotify("Vùng theo dõi (ROI) cần ít nhất 3 điểm (hoặc xóa hết để dùng toàn khung).", true);
+      onNotify("Vùng theo dõi cần ít nhất 3 điểm, hoặc xóa hết để dùng toàn khung.", true);
       return;
     }
     const activeConfig = configs.find((config) => config.is_active);
@@ -439,7 +439,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         || refreshed[0]
         || null;
       if (nextActive) applyConfigToCanvas(nextActive, frameDims);
-      onNotify(`Đã lưu phiên bản ROI v${nextActive?.version || ""} (${labelView(view)}) cho ${selectedCam}.`);
+      onNotify(`Đã lưu vùng theo dõi phiên bản v${nextActive?.version || ""} (${labelView(view)}) cho ${selectedCam}.`);
     } catch (err) {
       onNotify(err.message, true);
     } finally {
@@ -479,7 +479,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
 
   async function handleSaveTopology() {
     if (!siteId.trim()) {
-      onNotify("Vui lòng nhập Site ID trước khi lưu sơ đồ đường đi.", true);
+      onNotify("Vui lòng nhập mã khu vực trước khi lưu đường đi.", true);
       return;
     }
     const invalidRoute = routes.find((route) => {
@@ -508,7 +508,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         overlap,
       };
       await saveTopology(siteId.trim(), payload);
-      onNotify(`Đã lưu sơ đồ đường đi (Topology) cho ${siteId.trim()}.`);
+      onNotify(`Đã lưu đường đi giữa các camera cho ${siteId.trim()}.`);
       await loadTopo();
     } catch (err) {
       onNotify(err.message, true);
@@ -541,7 +541,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         <div>
           <span className="eyebrow">PHẠM VI CẤU HÌNH</span>
           <h2>Lọc camera theo đợt video</h2>
-          <p>Khi đổi đợt video, mỗi camera vẫn giữ nguyên vùng theo dõi (ROI).</p>
+          <p>Khi đổi đợt video, mỗi camera vẫn giữ nguyên vùng theo dõi.</p>
         </div>
         <div className="camera-batch-source">
           <label style={{ flex: "1 1 320px" }}>
@@ -606,7 +606,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
                 </div>
                 <span className="camera-card-location"><Radio size={13} /> {c.location || "Chưa cập nhật"}</span>
                 <div className="camera-card-actions">
-                  <button className={`btn btn-sm ${selectedCam === c.cam_id ? "pri" : ""}`} onClick={() => setSelectedCam(c.cam_id)} type="button">Cấu hình ROI</button>
+                  <button className={`btn btn-sm ${selectedCam === c.cam_id ? "pri" : ""}`} onClick={() => setSelectedCam(c.cam_id)} type="button">Vẽ vùng theo dõi</button>
                   <button
                     aria-label={`Xóa camera ${c.cam_id}`}
                     className="btn btn-sm btn-danger-outline camera-delete"
@@ -627,11 +627,11 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
 
       <section className="card" style={{ padding: 18, display: "grid", gap: 14 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>Hướng nhìn &amp; Vùng theo dõi (ROI)</h2>
+          <h2 style={{ margin: 0, fontSize: 18 }}>Hướng nhìn &amp; vùng theo dõi</h2>
           <span className="muted-hint">
             {isDirty ? "Đang chỉnh sửa nháp (chưa lưu)" : viewingConfig
               ? `Đang xem phiên bản v${viewingConfig.version}${viewingConfig.is_active ? " · Đang kích hoạt" : ""}`
-              : "Chưa có phiên bản ROI"}
+              : "Chưa có vùng theo dõi"}
           </span>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
@@ -647,10 +647,10 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
             </select>
           </label>
           <label>
-            <span className="lbl">Hướng nhìn (view)</span>
+            <span className="lbl">Hướng nhìn</span>
             <select className="in" onChange={(e) => { setView(e.target.value); setIsDirty(true); }} value={view}>
-              <option value="front">Nhìn đầu xe (front)</option>
-              <option value="rear">Nhìn đuôi xe (rear)</option>
+              <option value="front">Nhìn đầu xe</option>
+              <option value="rear">Nhìn đuôi xe</option>
               <option value="unknown">Chưa rõ hướng nhìn</option>
             </select>
           </label>
@@ -666,7 +666,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         {videoMismatchesCam && (
           <div className="inline-warn">
             <AlertCircle size={15} />
-            <span>Đợt này không có video của <b>{selectedCam}</b> (đang chọn video của <b>{selectedJob.camera_id}</b>). Chọn video từ đúng camera để vẽ ROI.</span>
+            <span>Đợt này không có video của <b>{selectedCam}</b> (đang chọn video của <b>{selectedJob.camera_id}</b>). Chọn video từ đúng camera để vẽ vùng theo dõi.</span>
           </div>
         )}
         {frameError && <div className="inline-error"><AlertCircle size={15} /><span>{frameError}</span></div>}
@@ -706,7 +706,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
               <button className="btn btn-sm" disabled={!roiPoints.length} onClick={() => { setRoiPoints((p) => p.slice(0, -1)); setIsDirty(true); }} type="button">Bỏ điểm cuối</button>
               <button className="btn btn-sm" disabled={!roiPoints.length} onClick={() => { setRoiPoints([]); setIsDirty(true); }} type="button">Xóa hết (toàn khung)</button>
               <button className="btn pri btn-sm" disabled={savingConfig || !frameDims || !hasRoiChanges || (roiPoints.length > 0 && roiPoints.length < 3)} onClick={handleSaveConfig} type="button">
-                <Check size={13} /> {savingConfig ? "Đang lưu…" : `Lưu phiên bản ROI mới cho ${selectedCam}`}
+                <Check size={13} /> {savingConfig ? "Đang lưu…" : `Lưu vùng theo dõi mới cho ${selectedCam}`}
               </button>
               <span style={{ fontSize: 13, color: "#5b6672" }}>Chuột trái thêm điểm · chuột phải bỏ điểm cuối · {roiPoints.length} đỉnh ({labelView(view)}).</span>
             </div>
@@ -723,7 +723,7 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
 
         <div style={{ borderTop: "1px solid #e4eaf2", paddingTop: 14, display: "grid", gap: 10 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <strong style={{ fontSize: 15 }}>Lịch sử phiên bản ROI của {selectedCam || "—"} ({configs.length})</strong>
+            <strong style={{ fontSize: 15 }}>Lịch sử vùng theo dõi của {selectedCam || "—"} ({configs.length})</strong>
             {configsLoading && <span className="muted-hint">Đang tải…</span>}
           </div>
           {configs.length ? configs.map((config) => {
@@ -759,10 +759,10 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
 
       <section className="card" style={{ padding: 18, display: "grid", gap: 14 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>Đường đi giữa các camera (Topology)</h2>
+          <h2 style={{ margin: 0, fontSize: 18 }}>Đường đi giữa các camera</h2>
           <span className="muted-hint">Nếu hai camera cùng ghi hình một đoạn đường, bạn có thể nhập số âm ở ô “Sớm nhất”.</span>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <input aria-label="Site" className="in" list="camera-site-options" onChange={(e) => setSiteId(e.target.value)} placeholder="Chọn hoặc gõ site" style={{ width: 150 }} value={siteId} />
+            <input aria-label="Mã khu vực" className="in" list="camera-site-options" onChange={(e) => setSiteId(e.target.value)} placeholder="Chọn hoặc gõ mã khu vực" style={{ width: 150 }} value={siteId} />
             <datalist id="camera-site-options">
               {sites.map((site) => <option key={site} value={site} />)}
             </datalist>

@@ -85,7 +85,7 @@ export default function TrajectoryViewer({ events, cameras, topology, seenTogeth
     <div className="field-stack">
       <div className="feature-toolbar">
         <div role="tablist" aria-label="Kiểu sơ đồ" className="feature-toolbar">
-          <button className={!map ? "btn pri btn-sm" : "btn btn-sm"} role="tab" aria-selected={!map} onClick={() => setMap(false)}>Sơ đồ Node (Topology)</button>
+          <button className={!map ? "btn pri btn-sm" : "btn btn-sm"} role="tab" aria-selected={!map} onClick={() => setMap(false)}>Sơ đồ camera</button>
           <button className={map ? "btn pri btn-sm" : "btn btn-sm"} role="tab" aria-selected={map} onClick={() => setMap(true)}>Bản đồ khu vực</button>
         </div>
         <div className="feature-toolbar zoom-controls">
@@ -135,7 +135,7 @@ export default function TrajectoryViewer({ events, cameras, topology, seenTogeth
         <strong>{current.cam_name || current.cam_id} · {formatDateTimeSeconds(current.timestamp)}</strong>
         {current.location && <span> · {current.location}</span>}
         <span className="table-subtext">{segmentInfo(events[index - 1], current, topology, seenTogether)}
-          {topology && " · Topology v" + topology.version}</span>
+          {topology && " · Phiên bản đường đi v" + topology.version}</span>
       </div>
     </div>
   );

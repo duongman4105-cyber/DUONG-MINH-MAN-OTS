@@ -135,12 +135,12 @@ export default function SearchPage({
           </div>
 
           <label className="filter-block">
-            <span className="lbl">Tìm phương tiện theo đợt (Batch)</span>
+            <span className="lbl">Lọc theo đợt video</span>
             <select className="in" onChange={change("batch")} value={batch}>
               <option value="">Tất cả đợt</option>
               {batches.map((b) => (
                 <option key={b.batch_id} value={b.batch_id}>
-                  {b.name ? `${b.name} · ` : ""}{b.batch_id}
+                  {b.name || b.batch_id}{isAdmin && b.name ? ` · ${b.batch_id}` : ""}
                 </option>
               ))}
             </select>
@@ -171,7 +171,7 @@ export default function SearchPage({
           <details className="advanced-search">
             <summary>Bộ lọc nâng cao{(gid || method || mode || minCams > 2) && " · Đang dùng"}</summary>
             <div className="field-stack">
-              <label><span className="lbl">Global ID</span>
+              <label><span className="lbl">Mã xe</span>
                 <input className="in" value={gid} onChange={change("gid")} placeholder="Nhập mã đầy đủ" />
               </label>
               <label><span className="lbl">Số camera tối thiểu</span>
@@ -192,8 +192,8 @@ export default function SearchPage({
               <label><span className="lbl">Chế độ ghép đang dùng</span>
                 <select className="in" onChange={change("mode")} value={mode}>
                   <option value="">Tất cả</option>
-                  <option value="hybrid">Hybrid</option>
-                  <option value="single">Single</option>
+                  <option value="hybrid">Kết hợp 2 mô hình</option>
+                  <option value="single">Chỉ dùng 1 mô hình</option>
                 </select>
               </label>
             </div>
@@ -334,7 +334,6 @@ export default function SearchPage({
                         </td>
                         <td>
                           <span className="plate-chip">{tr.plate_text || "Chưa đọc"}</span>
-                          {tr.global_id && <span className="table-subtext">{tr.global_id}</span>}
                         </td>
                         <td>
                           <strong>{tr.camera_ids.join(" → ")}</strong>
