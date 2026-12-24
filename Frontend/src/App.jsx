@@ -91,7 +91,8 @@ const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models"
 const ACTIVE_PAGE_KEY = "mtmct_active_page";
 const ACTIVE_BATCH_KEY = "mtmct_active_batch";
 const NAVIGABLE_PAGE_IDS = new Set([...ADMIN_NAV, ...USER_NAV].map(({ id }) => id));
-const SETTINGS_KEY = "g310_match_settings";
+// Matching options used to be kept per browser; they are now saved with each batch.
+const LEGACY_SETTINGS_KEY = "g310_match_settings";
 const KAGGLE_COOLDOWN_MS = 180_000;
 
 function formatCooldown(seconds) {
@@ -194,24 +195,9 @@ export default function App() {
   const [searchSeedPlate, setSearchSeedPlate] = useState("");
   const [selectedTrack, setSelectedTrack] = useState(null);
 
-  // Processing defaults for this browser
-  const [matchSettings, setMatchSettings] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
-      if (saved) return saved;
-    } catch {}
-    return {
-      mode: "hybrid",
-      type_mode: "coarse",
-      max_gap_s: 30,
-      mutual_enabled: true,
-      plate_enabled: false,
-      same_view_thr_auto: 0.5,
-      same_view_thr_candidate: 0.4,
-      cross_view_thr_auto: 0.55,
-      cross_view_thr_candidate: 0.45,
-    };
-  });
+  useEffect(() => {
+    try { localStorage.removeItem(LEGACY_SETTINGS_KEY); } catch {}
+  }, []);
 
   const [reportList, setReportList] = useState(null);
   const [reportVersion, setReportVersion] = useState(0);
@@ -817,7 +803,6 @@ export default function App() {
                 pendingAllBatches={pendingCandidates}
                 initialBatchId={targetBatchId}
                 batches={batches}
-                matchSettings={matchSettings}
                 onAskConfirm={(cfg) => setConfirmDlg({ ...cfg, onOk: async () => { setConfirmDlg(null); await cfg.onOk?.(); } })}
                 onNotify={notify}
                 onOpenVideo={openVideoModal}
@@ -832,11 +817,6 @@ export default function App() {
                 initialBatchId={targetBatchId}
                 batches={batches}
                 cameras={cameras}
-                matchSettings={matchSettings}
-                onSaveMatchSettings={(next) => {
-                  setMatchSettings(next);
-                  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch {}
-                }}
                 onAskConfirm={(cfg) => setConfirmDlg({
                   ...cfg,
                   onOk: async () => { setConfirmDlg(null); await cfg.onOk?.(); },
@@ -870,14 +850,7 @@ export default function App() {
 
           {page === "settings" && (
             <RoleGate allow={isAdmin} onGoHome={() => navigateTo("user-home")}>
-              <SettingsPage
-                matchSettings={matchSettings}
-                onNotify={notify}
-                onSaveMatchSettings={(next) => {
-                  setMatchSettings(next);
-                  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch {}
-                }}
-              />
+              <SettingsPage onOpenBatches={() => navigateTo("batches")} />
             </RoleGate>
           )}
 

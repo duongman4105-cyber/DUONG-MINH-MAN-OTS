@@ -108,19 +108,7 @@ export function ModelsPage() {
   );
 }
 
-export function SettingsPage({ matchSettings, onSaveMatchSettings, onNotify }) {
-  const [draft, setDraft] = useState(matchSettings);
-
-  function save(e) {
-    e.preventDefault();
-    if (draft.same_view_thr_candidate >= draft.same_view_thr_auto || draft.cross_view_thr_candidate >= draft.cross_view_thr_auto) {
-      onNotify("Ngưỡng đưa đi duyệt phải nhỏ hơn ngưỡng tự ghép ở cả cùng hướng và khác hướng.", true);
-      return;
-    }
-    onSaveMatchSettings(draft);
-    onNotify("Đã lưu cài đặt ghép xe (áp dụng khi bấm Chạy ghép đa camera hoặc Duyệt ghép).");
-  }
-
+export function SettingsPage({ onOpenBatches }) {
   return (
     <div className="page-stack">
       <div className="page-heading">
@@ -130,63 +118,16 @@ export function SettingsPage({ matchSettings, onSaveMatchSettings, onNotify }) {
         </div>
       </div>
 
-      <form className="card" onSubmit={save} style={{ padding: 22, display: "grid", gap: 16 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
-          <label>
-            <span className="lbl">Chế độ ghép</span>
-            <select className="in" onChange={(e) => setDraft({ ...draft, mode: e.target.value })} value={draft.mode}>
-              <option value="hybrid">Kết hợp 2 mô hình (khuyên dùng)</option>
-              <option value="single">Chỉ dùng 1 mô hình</option>
-            </select>
-          </label>
-          <label>
-            <span className="lbl">Loại xe khi ghép</span>
-            <select className="in" onChange={(e) => setDraft({ ...draft, type_mode: e.target.value })} value={draft.type_mode}>
-              <option value="coarse">Chỉ phân biệt 2 bánh và 4 bánh</option>
-              <option value="strict">Khớp đúng loại xe</option>
-              <option value="off">Tắt lọc loại xe</option>
-            </select>
-          </label>
-          <label>
-            <span className="lbl">Khoảng thời gian lệch tối đa (giây)</span>
-            <input className="in" max={600} min={1} onChange={(e) => setDraft({ ...draft, max_gap_s: Number(e.target.value) || 30 })} type="number" value={draft.max_gap_s} />
-          </label>
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14 }}>
-          <label>
-            <span className="lbl">Cùng hướng · Tự ghép</span>
-            <input className="in" max={1} min={0} onChange={(e) => setDraft({ ...draft, same_view_thr_auto: Number(e.target.value) })} step="0.01" type="number" value={draft.same_view_thr_auto} />
-          </label>
-          <label>
-            <span className="lbl">Cùng hướng · Đưa đi duyệt</span>
-            <input className="in" max={1} min={0} onChange={(e) => setDraft({ ...draft, same_view_thr_candidate: Number(e.target.value) })} step="0.01" type="number" value={draft.same_view_thr_candidate} />
-          </label>
-          <label>
-            <span className="lbl">Khác hướng · Tự ghép</span>
-            <input className="in" max={1} min={0} onChange={(e) => setDraft({ ...draft, cross_view_thr_auto: Number(e.target.value) })} step="0.01" type="number" value={draft.cross_view_thr_auto} />
-          </label>
-          <label>
-            <span className="lbl">Khác hướng · Đưa đi duyệt</span>
-            <input className="in" max={1} min={0} onChange={(e) => setDraft({ ...draft, cross_view_thr_candidate: Number(e.target.value) })} step="0.01" type="number" value={draft.cross_view_thr_candidate} />
-          </label>
-        </div>
-
-        <div style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
-          <label className="cam-check-item">
-            <input checked={Boolean(draft.mutual_enabled)} onChange={(e) => setDraft({ ...draft, mutual_enabled: e.target.checked })} type="checkbox" />
-            <span>Chỉ ghép khi hai xe chọn nhau</span>
-          </label>
-          <label className="cam-check-item">
-            <input checked={Boolean(draft.plate_enabled)} onChange={(e) => setDraft({ ...draft, plate_enabled: e.target.checked })} type="checkbox" />
-            <span>Ưu tiên ghép bằng biển số</span>
-          </label>
-        </div>
-
+      <section className="card settings-moved">
+        <p>Thông số ghép giờ được lưu theo từng đợt.</p>
+        <ul>
+          <li>Đặt khi tạo đợt, ở mục <strong>Thông số ghép</strong> của form <strong>Tạo đợt mới</strong>.</li>
+          <li>Sửa và ghép lại ở mục <strong>Thông số ghép</strong> trong tiến độ của đợt.</li>
+        </ul>
         <div>
-          <button className="btn pri" type="submit">Lưu cài đặt xử lý</button>
+          <button className="btn pri" onClick={onOpenBatches} type="button">Mở Đợt video</button>
         </div>
-      </form>
+      </section>
     </div>
   );
 }

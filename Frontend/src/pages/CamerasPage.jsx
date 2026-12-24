@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, Camera, Check, Eye, LoaderCircle, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
 import {
   createCamera,
@@ -16,85 +16,12 @@ import { EmptyState, StatusBadge } from "../components/SharedUI.jsx";
 import { FALLBACK_SITE, knownSites } from "../lib/sites.js";
 import { formatDate } from "../lib/format.js";
 import { labelView } from "../lib/labels.js";
-
-function scaleConfigPoints(config, dimensions) {
-  if (!config || !Array.isArray(config.roi) || !config.roi.length) return [];
-  const sourceWidth = Number(config.frame_width);
-  const sourceHeight = Number(config.frame_height);
-  if (!dimensions || !(sourceWidth > 0) || !(sourceHeight > 0)) {
-    return config.roi.map(([x, y]) => [Math.round(Number(x) || 0), Math.round(Number(y) || 0)]);
-  }
-  return config.roi.map(([x, y]) => [
-    Math.round(Math.max(0, Math.min(dimensions.width, (Number(x) / sourceWidth) * dimensions.width))),
-    Math.round(Math.max(0, Math.min(dimensions.height, (Number(y) / sourceHeight) * dimensions.height))),
-  ]);
-}
-
-function pointsMatch(left, right) {
-  return left.length === right.length
-    && left.every((point, index) => Math.abs(point[0] - right[index][0]) <= 1 && Math.abs(point[1] - right[index][1]) <= 1);
-}
+import { pointsMatch, scaleConfigPoints } from "../lib/roi.js";
+import { captureVideoFrame } from "../lib/videoFrame.js";
+import { RoiCanvas } from "../components/RoiEditor.jsx";
 
 function pairKey(from, to) {
   return [String(from || ""), String(to || "")].sort().join("\u0000");
-}
-
-function captureVideoFrame(videoUrl, registerCancel) {
-  return new Promise((resolve, reject) => {
-    const video = document.createElement("video");
-    video.crossOrigin = "anonymous";
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = "auto";
-    let settled = false;
-    const timeout = window.setTimeout(() => finish(new Error("Hết thời gian chờ tải video mẫu.")), 20000);
-
-    function finish(error, blob) {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timeout);
-      video.removeEventListener("loadeddata", onLoadedData);
-      video.removeEventListener("error", onVideoError);
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
-      if (error) reject(error);
-      else resolve(blob);
-    }
-
-    function onLoadedData() {
-      try {
-        if (!video.videoWidth || !video.videoHeight) {
-          throw new Error("Luồng video không cung cấp kích thước khung hình.");
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const context = canvas.getContext("2d");
-        if (!context) throw new Error("Trình duyệt không thể tạo canvas để đọc khung hình.");
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob((blob) => {
-          if (!blob) {
-            finish(new Error("Trình duyệt không thể tạo ảnh từ khung hình video."));
-            return;
-          }
-          finish(null, blob);
-        }, "image/jpeg", 0.92);
-      } catch (error) {
-        finish(new Error(`Không thể đọc khung hình từ luồng video: ${error.message}`));
-      }
-    }
-
-    function onVideoError() {
-      finish(new Error("Không phát được luồng video mẫu trong trình duyệt."));
-    }
-
-    registerCancel(() => finish(new DOMException("Đã hủy tải khung hình.", "AbortError")));
-    video.addEventListener("loadeddata", onLoadedData, { once: true });
-    video.addEventListener("error", onVideoError, { once: true });
-    video.src = videoUrl;
-    video.load();
-  });
 }
 
 export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskConfirm, onNotify }) {
@@ -121,7 +48,6 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
   const [savingConfig, setSavingConfig] = useState(false);
   const [activatingId, setActivatingId] = useState(null);
   const [refreshingBatches, setRefreshingBatches] = useState(false);
-  const imgRef = useRef(null);
 
   // Topology state
   const sites = useMemo(() => knownSites(batches, cameras), [batches, cameras]);
@@ -390,21 +316,6 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
         }
       },
     });
-  }
-
-  function handleRoiClick(e) {
-    if (e.button !== 0 || !imgRef.current || !frameDims) return;
-    const rect = imgRef.current.getBoundingClientRect();
-    const x = Math.max(0, Math.min(frameDims.width, ((e.clientX - rect.left) / rect.width) * frameDims.width));
-    const y = Math.max(0, Math.min(frameDims.height, ((e.clientY - rect.top) / rect.height) * frameDims.height));
-    setRoiPoints((p) => [...p, [Math.round(x), Math.round(y)]]);
-    setIsDirty(true);
-  }
-
-  function handleRoiContextMenu(e) {
-    e.preventDefault();
-    setRoiPoints((points) => points.slice(0, -1));
-    setIsDirty(true);
   }
 
   async function handleSaveConfig() {
@@ -677,38 +588,21 @@ export default function CamerasPage({ cameras, batches, onRefreshGlobal, onAskCo
           </div>
         ) : frameUrl ? (
           <div style={{ display: "grid", gap: 10 }}>
-            <div className="roi-stage" onClick={handleRoiClick} onContextMenu={handleRoiContextMenu}>
-              <img
-                alt="Khung hình mẫu"
-                onLoad={(e) => setFrameDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
-                ref={imgRef}
-                src={frameUrl}
-              />
-              {frameDims && roiPoints.length > 0 && (
-                <svg className="roi-svg" preserveAspectRatio="none" viewBox={`0 0 ${frameDims.width} ${frameDims.height}`}>
-                  {roiPoints.length >= 3 ? (
-                    <polygon points={roiPoints.map((p) => p.join(",")).join(" ")} style={{ fill: "rgba(40,116,232,0.28)", stroke: "#2874e8", strokeWidth: 4, vectorEffect: "non-scaling-stroke" }} />
-                  ) : (
-                    <polyline points={roiPoints.map((p) => p.join(",")).join(" ")} style={{ fill: "none", stroke: "#2874e8", strokeWidth: 4, vectorEffect: "non-scaling-stroke" }} />
-                  )}
-                  {roiPoints.map(([x, y], i) => (
-                  <g key={`${x}-${y}-${i}`}>
-                    <circle cx={x} cy={y} fill="#ffca55" r={Math.max(5, frameDims.width * 0.005)} stroke="#111d35" strokeWidth={2.5} style={{ vectorEffect: "non-scaling-stroke" }} />
-                    <text fill="#fff" fontSize={Math.max(18, frameDims.width * 0.018)} fontWeight="700" stroke="#111d35" strokeWidth={4} style={{ paintOrder: "stroke" }} x={x + frameDims.width * 0.008} y={y - frameDims.width * 0.008}>
-                      {i + 1}
-                    </text>
-                  </g>
-                  ))}
-                </svg>
-              )}
-            </div>
+            <RoiCanvas
+              alt="Khung hình mẫu"
+              key={frameUrl}
+              onChange={(next) => { setRoiPoints(next); setIsDirty(true); }}
+              onDims={setFrameDims}
+              points={roiPoints}
+              src={frameUrl}
+            />
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
               <button className="btn btn-sm" disabled={!roiPoints.length} onClick={() => { setRoiPoints((p) => p.slice(0, -1)); setIsDirty(true); }} type="button">Bỏ điểm cuối</button>
               <button className="btn btn-sm" disabled={!roiPoints.length} onClick={() => { setRoiPoints([]); setIsDirty(true); }} type="button">Xóa hết (toàn khung)</button>
               <button className="btn pri btn-sm" disabled={savingConfig || !frameDims || !hasRoiChanges || (roiPoints.length > 0 && roiPoints.length < 3)} onClick={handleSaveConfig} type="button">
                 <Check size={13} /> {savingConfig ? "Đang lưu…" : `Lưu vùng theo dõi mới cho ${selectedCam}`}
               </button>
-              <span style={{ fontSize: 13, color: "#5b6672" }}>Chuột trái thêm điểm · chuột phải bỏ điểm cuối · {roiPoints.length} đỉnh ({labelView(view)}).</span>
+              <span style={{ fontSize: 13, color: "#5b6672" }}>Bấm thêm điểm · kéo điểm để sửa · chuột phải bỏ điểm cuối · {roiPoints.length} đỉnh ({labelView(view)}).</span>
             </div>
           </div>
         ) : (
