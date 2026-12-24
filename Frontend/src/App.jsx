@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
-  Sliders,
   UserPlus,
   Video,
   X,
@@ -51,7 +50,7 @@ import Logo from "./components/Logo.jsx";
 import { ConfirmDialog, Modal, RoleGate, Toast, VideoModal } from "./components/SharedUI.jsx";
 import { getRangeBounds } from "./lib/format.js";
 import { ROLE_LABELS } from "./lib/labels.js";
-import { ModelsPage, QualityPage, SettingsPage, UsersPage } from "./pages/AdminPages.jsx";
+import { ModelsPage, QualityPage, UsersPage } from "./pages/AdminPages.jsx";
 import BatchesPage from "./pages/BatchesPage.jsx";
 import CamerasPage from "./pages/CamerasPage.jsx";
 import EventsPage from "./pages/EventsPage.jsx";
@@ -72,9 +71,8 @@ const ADMIN_NAV = [
   { id: "events", label: "Nhật ký sự kiện", short: "Nhật ký", icon: FileText },
   { id: "review", label: "Duyệt ghép", icon: CheckSquare, badgeKey: "candidates" },
   { id: "my-reports", label: "Báo cáo ghép sai", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
-  { id: "cameras", label: "Camera và đường đi", short: "Camera", icon: Camera },
+  { id: "cameras", label: "Camera", icon: Camera },
   { id: "models", label: "Mô hình nhận diện", short: "Mô hình", icon: Cpu },
-  { id: "settings", label: "Cài đặt xử lý", short: "Cài đặt", icon: Sliders },
   { id: "quality", label: "Chất lượng hệ thống", short: "Chất lượng", icon: BarChart3 },
   { id: "users", label: "Người dùng & lịch sử thao tác", short: "Người dùng", icon: UserPlus },
 ];
@@ -87,7 +85,7 @@ const USER_NAV = [
   { id: "my-reports", label: "Báo cáo của tôi", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
 ];
 
-const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models", "settings", "quality", "users"]);
+const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models", "quality", "users"]);
 const ACTIVE_PAGE_KEY = "mtmct_active_page";
 const ACTIVE_BATCH_KEY = "mtmct_active_batch";
 const NAVIGABLE_PAGE_IDS = new Set([...ADMIN_NAV, ...USER_NAV].map(({ id }) => id));
@@ -845,12 +843,6 @@ export default function App() {
           {page === "models" && (
             <RoleGate allow={isAdmin} onGoHome={() => navigateTo("user-home")}>
               <ModelsPage onNotify={notify} />
-            </RoleGate>
-          )}
-
-          {page === "settings" && (
-            <RoleGate allow={isAdmin} onGoHome={() => navigateTo("user-home")}>
-              <SettingsPage onOpenBatches={() => navigateTo("batches")} />
             </RoleGate>
           )}
 

@@ -279,9 +279,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 /* The history table scrolls inside its card, so headers stay on one line. */
 .quality-history .data-table th { white-space: nowrap; }
 /* Camera codes in the route table must stay readable; the table scrolls instead of squeezing. */
-.route-table { min-width: 660px; }
-.route-table select.in { min-width: 104px; }
-.route-table th { white-space: nowrap; }
 
 /* === SEARCH, JOURNEY, REVIEW, TABLES === */
 .pill-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 11px; border: 1px solid #d0d7e2; border-radius: 99px; background: #fff; color: #17233c; font-size: 13px; font-weight: 600; }
@@ -517,11 +514,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .roi-editor-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .roi-editor-hint { margin: 8px 0 0; color: #66758c; font-size: 12px; }
 .roi-editor-modal .modal-actions { margin-top: 14px; }
-.camera-batch-source { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 12px; border: 1px solid #d6e4f7; border-radius: 10px; background: #f7faff; }
-.camera-batch-source .muted-hint { align-self: center; }
-.camera-batch-panel { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(0, 1.5fr); align-items: center; gap: 14px; padding: 16px; }
-.camera-batch-panel h2 { margin: 3px 0 5px; font-size: 18px; }
-.camera-batch-panel p { margin: 0; color: #5b6672; font-size: 13px; }
 .users-page-heading { align-items: center; gap: 12px; }
 .audit-history { overflow-wrap: anywhere; }
 .audit-history > .feature-toolbar { padding: 14px; }
@@ -738,9 +730,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .batch-match-options > summary .batch-match-options-flag { display: inline-flex; align-items: center; gap: 4px; color: #b45309; font-weight: 600; }
 .batch-match-options-body { display: grid; gap: 10px; padding: 2px 14px 14px; }
 .batch-match-options-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
-.settings-moved { display: grid; gap: 10px; max-width: 720px; padding: 22px; }
-.settings-moved p, .settings-moved ul { margin: 0; }
-.settings-moved ul { display: grid; gap: 4px; padding-left: 20px; color: #44526a; }
 .nb-messages { display: grid; gap: 5px; margin: 0; padding: 10px 12px; border-radius: 8px; list-style: none; font-size: 13px; }
 .nb-messages li { display: flex; align-items: flex-start; gap: 7px; }
 .nb-messages li svg { flex: none; margin-top: 2px; }
@@ -775,13 +764,9 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
   .nb-arrow { width: 14px; }
   .nb-clear { margin-left: 0; }
 }
-.roi-version-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 14px; border: 1px solid #e4eaf2; border-radius: 9px; background: #fff; transition: border-color .15s ease, background .15s ease; }
-.roi-version-row.viewing { border-color: #2874e8; border-width: 2px; background: #f0f6ff; }
-.roi-viewing-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 99px; background: #dbeafe; color: #1d4ed8; font-size: 11.5px; font-weight: 700; }
 
 @media (max-width: 760px) {
   .in, .login-form input, .modal-form input { font-size: 16px; }
-  .camera-batch-panel { grid-template-columns: 1fr; }
   .users-page-heading { align-items: flex-start; flex-direction: column; }
   .users-page-heading .seg-group { align-self: stretch; max-width: 100%; }
   .users-page-heading .seg-btn { flex: 1; padding: 0 9px; }
@@ -797,19 +782,15 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 }
 
 /* Let long tables scroll inside their own card without widening the page. */
-.camera-page > *, .camera-page .card > *,
-.camera-batch-source label, .camera-page .in, .camera-page .table-scroll {
+.camera-page > *, .camera-page .card > *, .camera-page .in {
   min-width: 0;
   max-width: 100%;
 }
-.camera-page .table-scroll { overflow-x: auto; }
 .report-state { width: auto; }
 .journey-pages { display: flex; gap: 14px; align-items: center; justify-content: center; margin: 16px 0; }
 @media (max-width: 899px) {
-  .camera-batch-panel { grid-template-columns: minmax(0, 1fr); }
   .camera-page .card { overflow-wrap: anywhere; }
   .camera-page .card .btn { max-width: 100%; white-space: normal; }
-  .camera-page .table-scroll table { min-width: 610px; }
 }
 
 /* Tra cứu, hành trình và quản lý đợt */
@@ -907,11 +888,16 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 /* Camera cards: name on its own line, status badge pinned top-right. */
 .camera-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
 .camera-card { display: grid; gap: 8px; padding: 14px; }
-.camera-card.selected { border-color: #2874e8; }
 .camera-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .camera-card-head > strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .camera-card-head > .status-badge { flex: none; }
 .camera-card-location { display: flex; align-items: center; gap: 5px; color: #5b6672; font-size: 13px; }
+.camera-card-region { color: #344054; font-size: 13px; font-weight: 600; }
+.camera-add-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end; gap: 12px; padding: 18px; }
+.camera-list { display: grid; gap: 14px; padding: 18px; }
+.camera-list h2 { margin: 0; font-size: 18px; }
+.camera-pick-note { margin: 0 0 14px; color: #44526a; }
+.roi-editor-extra { margin-right: auto; display: flex; align-items: center; }
 
 /* Review: batch picker and actions sit on the title row like other pages. */
 .review-page .page-heading { align-items: center; }

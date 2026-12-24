@@ -139,7 +139,8 @@ export function RoiCanvas({ src, alt = "Khung hình đầu", points, onChange, o
 
 // Dialog for drawing a camera's tracking region on the first frame of a video.
 // loadFrame(registerCancel) resolves to a Blob of the frame; initialConfig is the camera's active setup.
-export default function RoiEditor({ title, subtitle, loadFrame, initialConfig, saving = false, onSave, onCancel }) {
+// extraAction is shown at the start of the footer, e.g. to take the frame from another video.
+export default function RoiEditor({ title, subtitle, loadFrame, initialConfig, saving = false, onSave, onCancel, extraAction = null }) {
   const [frame, setFrame] = useState({ status: "loading", url: "", error: "" });
   const [attempt, setAttempt] = useState(0);
   const [dims, setDims] = useState(null);
@@ -221,6 +222,7 @@ export default function RoiEditor({ title, subtitle, loadFrame, initialConfig, s
       </div>
       <p className="roi-editor-hint">Bấm để thêm điểm · kéo một điểm để sửa · chuột phải bỏ điểm cuối · Xóa hết để dùng cả khung hình.</p>
       <div className="modal-actions">
+        {extraAction && <div className="roi-editor-extra">{extraAction}</div>}
         <button className="btn" disabled={saving} onClick={onCancel} type="button">Hủy</button>
         <button
           className="btn pri"

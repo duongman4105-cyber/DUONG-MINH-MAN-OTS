@@ -108,30 +108,6 @@ export function ModelsPage() {
   );
 }
 
-export function SettingsPage({ onOpenBatches }) {
-  return (
-    <div className="page-stack">
-      <div className="page-heading">
-        <div>
-          <span className="eyebrow">THAM SỐ GHÉP ĐA CAMERA</span>
-          <h1>Cài đặt xử lý</h1>
-        </div>
-      </div>
-
-      <section className="card settings-moved">
-        <p>Thông số ghép giờ được lưu theo từng đợt.</p>
-        <ul>
-          <li>Đặt khi tạo đợt, ở mục <strong>Thông số ghép</strong> của form <strong>Tạo đợt mới</strong>.</li>
-          <li>Sửa và ghép lại ở mục <strong>Thông số ghép</strong> trong tiến độ của đợt.</li>
-        </ul>
-        <div>
-          <button className="btn pri" onClick={onOpenBatches} type="button">Mở Đợt video</button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 function formatPercent(value) {
   return `${value.toFixed(1).replace(".", ",")}%`;
 }
