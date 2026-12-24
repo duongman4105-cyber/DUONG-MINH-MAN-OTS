@@ -28,6 +28,8 @@ function formatApiError(status, body, path) {
     ? detail.map((item) => item.msg || String(item)).join(", ")
     : typeof detail === "string"
       ? detail
+      : detail?.message
+        ? detail.message
       : body?.message;
 
   if (status === 400) return `Dữ liệu không hợp lệ${detailText ? `: ${detailText}` : "."}`;
@@ -66,6 +68,7 @@ async function responseError(response, path) {
   }
   const error = new Error(formatApiError(response.status, body, path));
   error.status = response.status;
+  if (body?.detail?.code) error.code = body.detail.code;
   return error;
 }
 
@@ -187,6 +190,12 @@ export const createBatch = (payload) =>
   });
 export const getBatchDetails = (batchId) =>
   request(`/api/v1/batches/${encodeURIComponent(batchId)}`);
+export const checkDuplicateVideos = (payload) =>
+  request("/api/v1/jobs/check-duplicates", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 export const getBatchVideoOverlays = (batchId) =>
   request(`/api/v1/batches/${encodeURIComponent(batchId)}/video-overlays`);
 export const deleteBatch = (batchId) =>
@@ -457,6 +466,7 @@ export function uploadVideo(path, formData, onProgress = () => {}, { signal } = 
         try { body = JSON.parse(xhr.responseText); } catch {}
         const err = new Error(formatApiError(xhr.status, body, path));
         err.status = xhr.status;
+        if (body?.detail?.code) err.code = body.detail.code;
         fail(err);
         return;
       }

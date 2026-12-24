@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import json
 import jwt
@@ -57,6 +58,7 @@ class BackendRegressionTests(unittest.TestCase):
             connection.execute(
                 text("CREATE TABLE batches (batch_id VARCHAR(64) PRIMARY KEY)")
             )
+            connection.execute(text("CREATE TABLE Jobs (job_id VARCHAR(64) PRIMARY KEY)"))
 
         with patch("database.engine", test_engine):
             database.migrate_v220_columns()
@@ -66,6 +68,16 @@ class BackendRegressionTests(unittest.TestCase):
         }
         self.assertIn("site_id", columns)
         self.assertIn("topology_version_id", columns)
+        job_columns = {
+            column["name"] for column in inspect(test_engine).get_columns("Jobs")
+        }
+        self.assertTrue(
+            {"original_filename", "file_size_bytes", "file_sha256"}.issubset(job_columns)
+        )
+        indexes = inspect(test_engine).get_indexes("Jobs")
+        self.assertTrue(
+            any("file_sha256" in index.get("column_names", []) for index in indexes)
+        )
 
     def test_match_run_request_defaults_to_hybrid_without_plate(self):
         request = schemas.MatchRunRequest()
@@ -578,18 +590,158 @@ class BackendRegressionTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def upload(self, batch_id, camera_id="camera-1"):
+    def upload(
+        self,
+        batch_id,
+        camera_id="camera-1",
+        content=b"video",
+        filename="clip.mp4",
+        allow_duplicate=True,
+    ):
         return main.upload_video_job(
             request=self.request,
-            video_file=UploadFile(file=io.BytesIO(b"video"), filename="clip.mp4"),
+            video_file=UploadFile(file=io.BytesIO(content), filename=filename),
             camera_id=camera_id,
             start_time="2026-01-01T10:00:00+07:00",
             start_time_source="estimated",
             batch_id=batch_id,
             video_id=None,
+            allow_duplicate=allow_duplicate,
             current_user=self.admin,
             db=self.db,
         )
+
+    def test_upload_saves_original_file_metadata_and_exposes_it_in_batch_responses(self):
+        content = b"metadata-video-content"
+        with tempfile.TemporaryDirectory() as upload_dir:
+            with patch.object(main, "UPLOADS_DIR", Path(upload_dir)), patch.object(
+                main, "_probe_video_dimensions", return_value=None
+            ):
+                uploaded = self.upload(
+                    "batch-1",
+                    content=content,
+                    filename="camera-original.mp4",
+                )
+
+        expected_hash = hashlib.sha256(content).hexdigest()
+        self.assertEqual(uploaded["original_filename"], "camera-original.mp4")
+        self.assertEqual(uploaded["file_size_bytes"], len(content))
+        job = self.db.query(models.Job).filter_by(job_id=uploaded["job_id"]).one()
+        self.assertEqual(job.file_sha256, expected_hash)
+
+        batch_status = main.get_batch_status(
+            "batch-1", current_user=self.user, db=self.db
+        )
+        self.assertEqual(batch_status["jobs"][0]["original_filename"], "camera-original.mp4")
+        self.assertEqual(batch_status["jobs"][0]["file_size_bytes"], len(content))
+        overlays = main.get_batch_video_overlays(
+            "batch-1", current_user=self.user, db=self.db
+        )
+        self.assertEqual(overlays["jobs"][0]["original_filename"], "camera-original.mp4")
+        self.assertEqual(overlays["jobs"][0]["file_size_bytes"], len(content))
+        job_status = main.get_job_status(
+            uploaded["job_id"], current_user=self.user, db=self.db
+        )
+        self.assertEqual(job_status["original_filename"], "camera-original.mp4")
+        self.assertEqual(job_status["file_size_bytes"], len(content))
+
+    def test_upload_rejects_duplicate_content_in_same_batch_and_cleans_file(self):
+        with tempfile.TemporaryDirectory() as upload_dir:
+            with patch.object(main, "UPLOADS_DIR", Path(upload_dir)), patch.object(
+                main, "_probe_video_dimensions", return_value=None
+            ):
+                self.upload("batch-1", filename="original.mp4")
+                with self.assertRaises(HTTPException) as raised:
+                    self.upload(
+                        "batch-1",
+                        camera_id="camera-2",
+                        filename="renamed.mp4",
+                        allow_duplicate=False,
+                    )
+
+            self.assertEqual(raised.exception.status_code, 409)
+            self.assertIn("đợt hiện tại", raised.exception.detail)
+            self.assertEqual(len(list(Path(upload_dir).iterdir())), 1)
+            self.assertEqual(
+                self.db.query(models.Job).filter_by(batch_id="batch-1").count(), 1
+            )
+
+    def test_upload_rejects_duplicate_content_from_other_batch_and_cleans_file(self):
+        self.db.add(models.Batch(batch_id="batch-2", name="Batch cũ", total_jobs=2))
+        self.db.commit()
+        with tempfile.TemporaryDirectory() as upload_dir:
+            with patch.object(main, "UPLOADS_DIR", Path(upload_dir)), patch.object(
+                main, "_probe_video_dimensions", return_value=None
+            ):
+                self.upload("batch-1", filename="original.mp4")
+                with self.assertRaises(HTTPException) as raised:
+                    self.upload(
+                        "batch-2",
+                        camera_id="camera-2",
+                        filename="renamed.mp4",
+                        allow_duplicate=False,
+                    )
+
+            self.assertEqual(raised.exception.status_code, 409)
+            self.assertEqual(
+                raised.exception.detail["code"], "DUPLICATE_VIDEO_OTHER_BATCH"
+            )
+            self.assertEqual(len(list(Path(upload_dir).iterdir())), 1)
+            self.assertEqual(
+                self.db.query(models.Job).filter_by(batch_id="batch-2").count(), 0
+            )
+
+    def test_upload_allows_cross_batch_duplicate_when_explicitly_allowed(self):
+        self.db.add(models.Batch(batch_id="batch-2", name="Batch cũ", total_jobs=2))
+        self.db.commit()
+        with tempfile.TemporaryDirectory() as upload_dir:
+            with patch.object(main, "UPLOADS_DIR", Path(upload_dir)), patch.object(
+                main, "_probe_video_dimensions", return_value=None
+            ):
+                self.upload("batch-1", filename="original.mp4")
+                uploaded = self.upload(
+                    "batch-2",
+                    camera_id="camera-2",
+                    filename="renamed.mp4",
+                    allow_duplicate=True,
+                )
+
+            self.assertEqual(uploaded["status"], "success")
+            self.assertEqual(
+                uploaded["duplicate_warning"]["code"], "DUPLICATE_VIDEO_OTHER_BATCH"
+            )
+            self.assertEqual(len(list(Path(upload_dir).iterdir())), 2)
+
+    def test_check_duplicate_videos_matches_filename_and_size_by_batch(self):
+        self.db.add(models.Batch(batch_id="batch-2", name="Batch mới", total_jobs=2))
+        self.db.commit()
+        with tempfile.TemporaryDirectory() as upload_dir:
+            with patch.object(main, "UPLOADS_DIR", Path(upload_dir)), patch.object(
+                main, "_probe_video_dimensions", return_value=None
+            ):
+                self.upload(
+                    "batch-1",
+                    filename="duplicate.mp4",
+                    content=b"same-size",
+                )
+                self.upload(
+                    "batch-2",
+                    camera_id="camera-2",
+                    filename="duplicate.mp4",
+                    content=b"same-size",
+                )
+
+        result = main.check_duplicate_videos(
+            {"batch_id": "batch-2", "files": [{
+                "filename": "duplicate.mp4",
+                "size_bytes": len(b"same-size"),
+            }]},
+            current_user=self.admin,
+            db=self.db,
+        )
+        self.assertEqual(len(result["files"][0]["same_batch"]), 1)
+        self.assertEqual(len(result["files"][0]["other_batches"]), 1)
+        self.assertEqual(result["files"][0]["other_batches"][0]["batch_id"], "batch-1")
 
     @staticmethod
     def asgi_request(path, method, token, body=b"", content_type="application/json"):

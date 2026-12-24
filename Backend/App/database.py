@@ -34,6 +34,9 @@ def migrate_v220_columns() -> None:
             "raw_json_path": "VARCHAR(512) NULL",
             "reid_models": "JSON NULL",
             "roi_version": "INTEGER NULL",
+            "original_filename": "VARCHAR(255) NULL",
+            "file_size_bytes": "BIGINT NULL",
+            "file_sha256": "VARCHAR(64) NULL",
         },
         "MatchCandidates": {"match_run_id": "INTEGER NULL"},
     }
@@ -59,3 +62,19 @@ def migrate_v220_columns() -> None:
                             f"{quoted_column} {column_type}"
                         )
                     )
+        jobs_table = tables.get("jobs")
+        if jobs_table is not None:
+            jobs_indexes = inspect(connection).get_indexes(jobs_table)
+            if not any(
+                "file_sha256" in index.get("column_names", [])
+                for index in jobs_indexes
+            ):
+                index_name = preparer.quote("ix_Jobs_file_sha256")
+                quoted_table = preparer.quote(jobs_table)
+                quoted_column = preparer.quote("file_sha256")
+                connection.execute(
+                    text(
+                        f"CREATE INDEX {index_name} ON {quoted_table} "
+                        f"({quoted_column})"
+                    )
+                )

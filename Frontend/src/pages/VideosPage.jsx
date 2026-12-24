@@ -270,7 +270,17 @@ function VideoTile({
       </div>
       <div className="video-tile-caption">
         <div className="video-tile-caption-heading">
-          <strong>{job.camera_id}</strong>
+          <div className="video-tile-name" title={isAdmin ? job.video_id : undefined}>
+            {isAdmin ? (
+              <>
+                <strong>{job.original_filename || job.video_id}</strong>
+                {job.original_filename && <span className="video-tile-system-id">{job.video_id}</span>}
+                <span className="video-tile-camera">{job.camera_id}</span>
+              </>
+            ) : (
+              <strong>{job.camera_id}</strong>
+            )}
+          </div>
           <span>{formatDate(job.start_time)}</span>
         </div>
         {!hasBoxes && (

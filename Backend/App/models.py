@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (
     Boolean,
+    BigInteger,
     Column,
     DateTime,
     Float,
@@ -86,6 +87,9 @@ class Job(Base):
     job_id = Column(String(64), primary_key=True)
     batch_id = Column(String(64), ForeignKey("Batches.batch_id"), index=True, nullable=False)
     video_id = Column(String(120), nullable=False)
+    original_filename = Column(String(255), nullable=True)
+    file_size_bytes = Column(BigInteger, nullable=True)
+    file_sha256 = Column(String(64), nullable=True, index=True)
     camera_id = Column(String(64), ForeignKey("Cameras.cam_id"), index=True, nullable=False)
     camera_config_version_id = Column(
         Integer, ForeignKey("camera_config_versions.id"), nullable=True

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import tempfile
@@ -15,6 +16,7 @@ from typing import Literal, Optional
 from dotenv import dotenv_values
 from fastapi import (
     BackgroundTasks,
+    Body,
     Depends,
     FastAPI,
     File,
@@ -1411,6 +1413,8 @@ def get_batch_status(
             {
                 "job_id": j.job_id,
                 "video_id": j.video_id,
+                "original_filename": j.original_filename,
+                "file_size_bytes": j.file_size_bytes,
                 "camera_id": j.camera_id,
                 "start_time": j.start_time,
                 "start_time_source": j.start_time_source,
@@ -1578,6 +1582,8 @@ def get_batch_video_overlays(
             {
                 "job_id": job.job_id,
                 "video_id": job.video_id,
+                "original_filename": job.original_filename,
+                "file_size_bytes": job.file_size_bytes,
                 "camera_id": job.camera_id,
                 "start_time": job.start_time,
                 "view": config.view if config else "unknown",
@@ -1792,6 +1798,73 @@ def _probe_video_dimensions(path: Path):
         return None
 
 
+@app.post("/api/v1/jobs/check-duplicates", tags=["Batches & Jobs"])
+def check_duplicate_videos(
+    payload: dict = Body(...),
+    current_user: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    files = payload.get("files")
+    if not isinstance(files, list):
+        raise HTTPException(status_code=422, detail="Trường files phải là một danh sách.")
+
+    target_batch_id = _clean_optional_str(payload.get("batch_id"))
+    checked_files = []
+    for file_info in files:
+        if not isinstance(file_info, dict):
+            raise HTTPException(status_code=422, detail="Mỗi phần tử files phải là một đối tượng.")
+        filename = file_info.get("filename")
+        size_bytes = file_info.get("size_bytes")
+        if (
+            not isinstance(filename, str)
+            or not filename
+            or not isinstance(size_bytes, int)
+            or isinstance(size_bytes, bool)
+            or size_bytes < 0
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Mỗi tệp cần filename và size_bytes hợp lệ.",
+            )
+        clean_filename = Path(filename).name[:255]
+        matching_jobs = (
+            db.query(models.Job, models.Batch)
+            .join(models.Batch, models.Job.batch_id == models.Batch.batch_id)
+            .filter(
+                models.Job.original_filename == clean_filename,
+                models.Job.file_size_bytes == size_bytes,
+            )
+            .order_by(models.Job.created_at.asc())
+            .all()
+        )
+
+        def duplicate_info(job, batch):
+            return {
+                "batch_id": batch.batch_id,
+                "batch_name": batch.name,
+                "camera_id": job.camera_id,
+                "original_filename": job.original_filename,
+            }
+
+        checked_files.append(
+            {
+                "filename": filename,
+                "size_bytes": size_bytes,
+                "same_batch": [
+                    duplicate_info(job, batch)
+                    for job, batch in matching_jobs
+                    if target_batch_id and job.batch_id == target_batch_id
+                ],
+                "other_batches": [
+                    duplicate_info(job, batch)
+                    for job, batch in matching_jobs
+                    if job.batch_id != target_batch_id
+                ],
+            }
+        )
+    return {"files": checked_files}
+
+
 @app.post("/api/v1/jobs/upload", tags=["Batches & Jobs"])
 def upload_video_job(
     request: Request,
@@ -1801,6 +1874,7 @@ def upload_video_job(
     start_time_source: str = Form("estimated"),
     batch_id: Optional[str] = Form(None),
     video_id: Optional[str] = Form(None),
+    allow_duplicate: bool = Form(True),
     current_user: models.User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -1859,6 +1933,7 @@ def upload_video_job(
             detail="start_time_source phải là clock_on_frame hoặc estimated.",
         )
 
+    clean_filename = Path(video_file.filename or "").name[:255] or None
     reclaim_stale_jobs(db)
     pending_count = (
         db.query(models.Job)
@@ -1893,6 +1968,7 @@ def upload_video_job(
 
     max_bytes = MAX_UPLOAD_MB * 1024 * 1024
     total_written = 0
+    content_hash = hashlib.sha256()
     try:
         with save_path.open("wb") as out_f:
             while True:
@@ -1908,6 +1984,7 @@ def upload_video_job(
                         detail=f"File vượt quá giới hạn {MAX_UPLOAD_MB} MB.",
                     )
                 out_f.write(chunk)
+                content_hash.update(chunk)
         if total_written == 0:
             save_path.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="File video rỗng (0 byte).")
@@ -1922,6 +1999,52 @@ def upload_video_job(
         raise HTTPException(status_code=500, detail=f"Lỗi lưu file video: {e}")
     finally:
         video_file.file.close()
+
+    file_sha256 = content_hash.hexdigest()
+    duplicate_jobs = (
+        db.query(models.Job, models.Batch)
+        .join(models.Batch, models.Job.batch_id == models.Batch.batch_id)
+        .filter(models.Job.file_sha256 == file_sha256)
+        .all()
+    )
+    same_batch_duplicate = next(
+        (dup for dup, _ in duplicate_jobs if dup.batch_id == batch_id_clean),
+        None,
+    )
+    other_batch_duplicate = next(
+        (
+            (dup, dup_batch)
+            for dup, dup_batch in duplicate_jobs
+            if dup.batch_id != batch_id_clean
+        ),
+        None,
+    )
+    if not allow_duplicate and same_batch_duplicate:
+        save_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Video này đã có trong đợt hiện tại (trùng nội dung với "
+                f"{same_batch_duplicate.camera_id} · "
+                f"{same_batch_duplicate.original_filename or same_batch_duplicate.video_id})."
+            ),
+        )
+    if not allow_duplicate and other_batch_duplicate:
+        dup, dup_batch = other_batch_duplicate
+        save_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "DUPLICATE_VIDEO_OTHER_BATCH",
+                "message": (
+                    f"Video này đã từng được tải ở đợt "
+                    f"'{dup_batch.name or dup.batch_id}' ({dup.camera_id})."
+                ),
+                "batch_id": dup.batch_id,
+                "camera_id": dup.camera_id,
+                "original_filename": dup.original_filename or dup.video_id,
+            },
+        )
 
     size_mb = round(total_written / (1024 * 1024), 2)
     video_dimensions = _probe_video_dimensions(save_path)
@@ -1944,6 +2067,9 @@ def upload_video_job(
         job_id=job_id,
         batch_id=batch_id_clean,
         video_id=vid_id,
+        original_filename=clean_filename,
+        file_size_bytes=total_written,
+        file_sha256=file_sha256,
         camera_id=cam_id_clean,
         camera_config_version_id=active_camera_config.id if active_camera_config else None,
         start_time=start_time_clean,
@@ -1963,11 +2089,13 @@ def upload_video_job(
     )
     db.commit()
 
-    return {
+    response = {
         "status": "success",
         "job_id": job.job_id,
         "batch_id": job.batch_id,
         "video_id": job.video_id,
+        "original_filename": job.original_filename,
+        "file_size_bytes": job.file_size_bytes,
         "camera_id": job.camera_id,
         "start_time": job.start_time,
         "start_time_source": job.start_time_source,
@@ -1977,6 +2105,19 @@ def upload_video_job(
         "job_status": job.status,
         "size_mb": size_mb,
     }
+    if other_batch_duplicate:
+        dup, dup_batch = other_batch_duplicate
+        response["duplicate_warning"] = {
+            "code": "DUPLICATE_VIDEO_OTHER_BATCH",
+            "message": (
+                f"Video này đã từng được tải ở đợt "
+                f"'{dup_batch.name or dup.batch_id}' ({dup.camera_id})."
+            ),
+            "batch_id": dup.batch_id,
+            "camera_id": dup.camera_id,
+            "original_filename": dup.original_filename or dup.video_id,
+        }
+    return response
 
 
 @app.get("/api/v1/jobs/{job_id}", tags=["Batches & Jobs"])
@@ -1994,6 +2135,8 @@ def get_job_status(
         "job_id": job.job_id,
         "batch_id": job.batch_id,
         "video_id": job.video_id,
+        "original_filename": job.original_filename,
+        "file_size_bytes": job.file_size_bytes,
         "camera_id": job.camera_id,
         "start_time": job.start_time,
         "start_time_source": job.start_time_source,

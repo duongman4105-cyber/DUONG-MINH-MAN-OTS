@@ -4,6 +4,7 @@ import {
   createBatch,
   createCamera,
   createCameraConfig,
+  checkDuplicateVideos,
   deleteBatch,
   getBatchDetails,
   getJobDetails,
@@ -259,24 +260,61 @@ export default function BatchesPage({
     if (!validFiles.length) return;
 
     const { date, time } = getVietnamDateAndTime();
+    const usedCameras = new Set(rows.map((row) => row.cameraId).filter(Boolean));
+    const availableCameras = cameras.map((camera) => camera.cam_id).filter((id) => !usedCameras.has(id));
+    const additions = validFiles.map((file, index) => ({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      cameraId: availableCameras[index] || "",
+      startDate: date,
+      startDateText: formatDateOnly(date),
+      startTime: time,
+      source: "clock_on_frame",
+      progress: 0,
+      status: "ready",
+      error: "",
+      uploadedVideoId: "",
+      duplicateCheckStatus: "checking",
+      duplicateSameBatch: false,
+      duplicateOtherBatches: [],
+      duplicateCheckError: "",
+    }));
     setRows((previous) => {
-      const usedCameras = new Set(previous.map((row) => row.cameraId).filter(Boolean));
-      const availableCameras = cameras.map((camera) => camera.cam_id).filter((id) => !usedCameras.has(id));
-      const additions = validFiles.map((file, index) => ({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
-        file,
-        previewUrl: URL.createObjectURL(file),
-        cameraId: availableCameras[index] || "",
-        startDate: date,
-        startDateText: formatDateOnly(date),
-        startTime: time,
-        source: "clock_on_frame",
-        progress: 0,
-        status: "ready",
-        error: "",
-        uploadedVideoId: "",
+      const allRows = [...previous, ...additions];
+      const duplicateCounts = new Map();
+      allRows.forEach((row) => {
+        const key = `${row.file.name}\0${row.file.size}`;
+        duplicateCounts.set(key, (duplicateCounts.get(key) || 0) + 1);
+      });
+      return allRows.map((row) => ({
+        ...row,
+        localDuplicate: duplicateCounts.get(`${row.file.name}\0${row.file.size}`) > 1,
       }));
-      return [...previous, ...additions];
+    });
+    checkDuplicateVideos({
+      batch_id: createdBatchId || undefined,
+      files: additions.map(({ file }) => ({
+        filename: file.name,
+        size_bytes: file.size,
+      })),
+    }).then((result) => {
+      const checked = result.files || [];
+      setRows((previous) => previous.map((row) => {
+        const additionIndex = additions.findIndex((addition) => addition.id === row.id);
+        if (additionIndex < 0) return row;
+        const duplicate = checked[additionIndex];
+        return {
+          ...row,
+          duplicateCheckStatus: "done",
+          duplicateSameBatch: Boolean(duplicate?.same_batch?.length),
+          duplicateOtherBatches: duplicate?.other_batches || [],
+        };
+      }));
+    }).catch((error) => {
+      setRows((previous) => previous.map((row) => additions.some((addition) => addition.id === row.id)
+        ? { ...row, duplicateCheckStatus: "error", duplicateCheckError: error.message }
+        : row));
     });
   }
 
@@ -386,6 +424,22 @@ export default function BatchesPage({
     const errors = [];
     const warnings = [];
     if (!rows.length) errors.push("Chưa có video nào được chọn.");
+    if (rows.some((row) => row.duplicateCheckStatus === "checking")) {
+      errors.push("Đang kiểm tra video trùng, vui lòng đợi.");
+    }
+    if (rows.some((row) => row.duplicateCheckStatus === "error")) {
+      errors.push("Không thể kiểm tra trùng video. Hãy thử chọn lại tệp.");
+    }
+    const fileCounts = new Map();
+    rows.forEach((row) => {
+      const key = `${row.file.name}\0${row.file.size}`;
+      fileCounts.set(key, (fileCounts.get(key) || 0) + 1);
+    });
+    if (rows.some((row) => (
+      fileCounts.get(`${row.file.name}\0${row.file.size}`) > 1 || row.duplicateSameBatch
+    ))) {
+      errors.push("Có video trùng tên và dung lượng trong đợt hiện tại. Hãy bỏ hoặc đổi tệp trùng.");
+    }
     if (rows.some((row) => !row.cameraId.trim())) errors.push("Mỗi video phải được gán một camera.");
     const assignedCameras = rows.map((row) => row.cameraId.trim()).filter(Boolean);
     if (new Set(assignedCameras).size !== assignedCameras.length) {
@@ -395,6 +449,9 @@ export default function BatchesPage({
     if (invalidTimes.length) errors.push(`${invalidTimes.length} video có ngày DD/MM/YYYY hoặc giờ HH:MM:SS không hợp lệ.`);
     if (rows.some((row) => row.source === "estimated")) {
       warnings.push("Có video dùng giờ ước lượng. Hãy đối chiếu đồng hồ trên video trước khi tải lên.");
+    }
+    if (rows.some((row) => row.duplicateOtherBatches?.length)) {
+      warnings.push("Có video đã được tải ở đợt khác; sẽ yêu cầu xác nhận trước khi nạp lại.");
     }
     if (!siteId.trim()) errors.push("Cần nhập mã khu vực cho sơ đồ đường.");
     if (topologyRoutes.some((route) => !route.from || !route.to || route.from === route.to
@@ -437,9 +494,27 @@ export default function BatchesPage({
     onNotify("Đã lưu thông số ghép. Các giá trị này được dùng khi chạy ghép đa camera.");
   }
 
-  async function submitBatchAndUpload() {
+  function confirmDuplicateUpload(body) {
+    if (!onAskConfirm) return Promise.resolve(false);
+    return new Promise((resolve) => onAskConfirm({
+      title: "Xác nhận nạp video trùng",
+      body,
+      ok: "Vẫn tải lên",
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    }));
+  }
+
+  async function submitBatchAndUpload(confirmedCrossBatch = false) {
     if (!validation.isValid) {
       onNotify(validation.errors[0] || "Vui lòng kiểm tra lại thông tin đợt video.", true);
+      return;
+    }
+    if (!confirmedCrossBatch && rows.some((row) => row.duplicateOtherBatches?.length)) {
+      const confirmed = await confirmDuplicateUpload(
+        "Có video trùng với đợt trước đó. Bạn vẫn muốn nạp lại để chạy thử cấu hình mới không?",
+      );
+      if (confirmed) await submitBatchAndUpload(true);
       return;
     }
     setBusy(true);
@@ -472,8 +547,9 @@ export default function BatchesPage({
         fd.append("camera_id", row.cameraId.trim());
         fd.append("start_time", combineDateAndTimeToIsoVn(row.startDate, row.startTime));
         fd.append("start_time_source", row.source);
+        fd.append("allow_duplicate", confirmedCrossBatch ? "true" : "false");
         try {
-          const result = await uploadVideo(
+          const sendUpload = () => uploadVideo(
             "/api/v1/jobs/upload",
             fd,
             (pct) => setRows((prev) => prev.map((item) => item.id === row.id
@@ -481,6 +557,26 @@ export default function BatchesPage({
               : item)),
             { signal: controller.signal },
           );
+          let result;
+          try {
+            result = await sendUpload();
+          } catch (err) {
+            if (err.status !== 409 || err.code !== "DUPLICATE_VIDEO_OTHER_BATCH" || confirmedCrossBatch) {
+              throw err;
+            }
+            const confirmed = await confirmDuplicateUpload(
+              err.message || "Video trùng nội dung với một đợt trước. Bạn vẫn muốn nạp lại để chạy thử cấu hình mới không?",
+            );
+            if (!confirmed) {
+              cancelled = true;
+              setRows((prev) => prev.map((item) => item.id === row.id
+                ? { ...item, progress: 0, status: "ready", error: "Đã hủy do video trùng nội dung." }
+                : item));
+              break;
+            }
+            fd.set("allow_duplicate", "true");
+            result = await sendUpload();
+          }
           const uploadedVideoId = result?.video_id || result?.job?.video_id || "";
           setRows((prev) => prev.map((item) => item.id === row.id
             ? { ...item, progress: 100, status: "done", error: "", uploadedVideoId }
@@ -497,6 +593,7 @@ export default function BatchesPage({
           setRows((prev) => prev.map((item) => item.id === row.id
             ? { ...item, status: "failed", error: err.message }
             : item));
+          if (err.status === 409 && err.message.includes("trùng nội dung")) break;
         }
       }
 
@@ -658,11 +755,20 @@ export default function BatchesPage({
                       </tr>
                     </thead>
                     <tbody>
-                      {rows.map((r) => (
-                        <tr key={r.id}>
+                      {rows.map((r) => {
+                        const localDuplicate = rows.filter((item) => (
+                          item.file.name === r.file.name && item.file.size === r.file.size
+                        )).length > 1;
+                        const sameBatchDuplicate = localDuplicate || r.duplicateSameBatch;
+                        const oldBatch = r.duplicateOtherBatches?.[0];
+                        return (
+                        <tr className={sameBatchDuplicate ? "duplicate-file-row" : ""} key={r.id}>
                           <td data-label="Video">
                             <strong className="batch-file-name" title={r.file.name}>{r.file.name}</strong>
                             <span className="table-subtext">{(r.file.size / (1024 * 1024)).toFixed(1)} MB</span>
+                            {sameBatchDuplicate && <span className="duplicate-file-error">Trùng tên và dung lượng trong đợt — hãy bỏ hoặc đổi tệp này.</span>}
+                            {oldBatch && <span className="duplicate-file-warning">Đã có ở {oldBatch.batch_name || oldBatch.batch_id} · {oldBatch.camera_id}</span>}
+                            {r.duplicateCheckError && <span className="duplicate-file-error">Không kiểm tra được trùng: {r.duplicateCheckError}</span>}
                           </td>
                           <td data-label="Mã camera">
                             <input
@@ -750,7 +856,8 @@ export default function BatchesPage({
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                     </table>
                   </div>
@@ -857,7 +964,14 @@ export default function BatchesPage({
                     const config = cameraConfigsMap[row.cameraId];
                     return (
                       <tr key={row.id}>
-                        <td><strong>{row.file.name}</strong></td>
+                        <td>
+                          <strong>{row.file.name}</strong>
+                          {row.duplicateOtherBatches?.[0] && (
+                            <span className="duplicate-file-warning">
+                              Đã có ở {row.duplicateOtherBatches[0].batch_name || row.duplicateOtherBatches[0].batch_id}
+                            </span>
+                          )}
+                        </td>
                         <td>{row.cameraId.trim() || "Chưa gán"}</td>
                         <td>{labelView(config?.view)}<span className="table-subtext">{Array.isArray(config?.roi) && config.roi.length >= 3 ? `Vùng theo dõi v${config.version}` : "Toàn khung"}</span></td>
                         <td>{row.startDateText ?? formatDateOnly(row.startDate)} {row.startTime}</td>
@@ -879,6 +993,11 @@ export default function BatchesPage({
                   <div className="upload-step-row" key={row.id}>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <strong>{row.cameraId.trim()} · {row.file.name}</strong>
+                      {row.duplicateOtherBatches?.[0] && (
+                        <span className="duplicate-file-warning">
+                          Đã có ở {row.duplicateOtherBatches[0].batch_name || row.duplicateOtherBatches[0].batch_id}
+                        </span>
+                      )}
                       <div className="muted-hint">{row.startDateText ?? formatDateOnly(row.startDate)} {row.startTime} (+07:00) · {(row.file.size / (1024 * 1024)).toFixed(1)} MB</div>
                       <div className="upload-bar-track"><i style={{ width: `${row.progress}%` }} /></div>
                       {row.error && <div style={{ color: "#b42318", fontSize: 12.5 }}>{row.error}</div>}
@@ -1030,9 +1149,10 @@ export default function BatchesPage({
                   {selectedBatch.jobs.map((j) => (
                     <tr key={j.job_id}>
                       <td className="stack-title">
-                        <button className="table-link" onClick={() => onOpenVideo(j.video_id)} type="button">
-                          <Video size={13} /> {j.video_id}
+                        <button className="table-link" onClick={() => onOpenVideo(j.video_id)} title={j.video_id} type="button">
+                          <Video size={13} /> {j.original_filename || j.video_id}
                         </button>
+                        {j.original_filename && <span className="table-subtext">{j.video_id}</span>}
                       </td>
                       <td data-label="Camera">{j.camera_id}</td>
                       <td data-label="Giờ bắt đầu">
