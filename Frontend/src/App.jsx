@@ -4,7 +4,6 @@ import {
   ArrowRight,
   BarChart3,
   Bell,
-  Camera,
   CheckCircle2,
   CheckSquare,
   Cpu,
@@ -52,7 +51,6 @@ import { getRangeBounds } from "./lib/format.js";
 import { ROLE_LABELS } from "./lib/labels.js";
 import { ModelsPage, QualityPage, UsersPage } from "./pages/AdminPages.jsx";
 import BatchesPage from "./pages/BatchesPage.jsx";
-import CamerasPage from "./pages/CamerasPage.jsx";
 import EventsPage from "./pages/EventsPage.jsx";
 import JourneyPage from "./pages/JourneyPage.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
@@ -71,7 +69,6 @@ const ADMIN_NAV = [
   { id: "events", label: "Nhật ký sự kiện", short: "Nhật ký", icon: FileText },
   { id: "review", label: "Duyệt ghép", icon: CheckSquare, badgeKey: "candidates" },
   { id: "my-reports", label: "Báo cáo ghép sai", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
-  { id: "cameras", label: "Camera", icon: Camera },
   { id: "models", label: "Mô hình nhận diện", short: "Mô hình", icon: Cpu },
   { id: "quality", label: "Chất lượng hệ thống", short: "Chất lượng", icon: BarChart3 },
   { id: "users", label: "Người dùng & lịch sử thao tác", short: "Người dùng", icon: UserPlus },
@@ -85,7 +82,7 @@ const USER_NAV = [
   { id: "my-reports", label: "Báo cáo của tôi", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
 ];
 
-const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models", "quality", "users"]);
+const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "models", "quality", "users"]);
 const ACTIVE_PAGE_KEY = "mtmct_active_page";
 const ACTIVE_BATCH_KEY = "mtmct_active_batch";
 const NAVIGABLE_PAGE_IDS = new Set([...ADMIN_NAV, ...USER_NAV].map(({ id }) => id));
@@ -823,18 +820,6 @@ export default function App() {
                 onNotify={notify}
                 onOpenReview={(batchId) => navigateTo("review", batchId)}
                 onOpenVideo={openVideoModal}
-                onRefreshGlobal={() => loadData(token, rangeKey)}
-              />
-            </RoleGate>
-          )}
-
-          {page === "cameras" && (
-            <RoleGate allow={isAdmin} onGoHome={() => navigateTo("user-home")}>
-              <CamerasPage
-                batches={batches}
-                cameras={cameras}
-                onAskConfirm={(cfg) => setConfirmDlg({ ...cfg, onOk: async () => { setConfirmDlg(null); await cfg.onOk?.(); } })}
-                onNotify={notify}
                 onRefreshGlobal={() => loadData(token, rangeKey)}
               />
             </RoleGate>
