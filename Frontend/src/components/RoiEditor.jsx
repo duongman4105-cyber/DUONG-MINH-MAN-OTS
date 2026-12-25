@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, LoaderCircle, RefreshCw } from "lucide-react";
 import { Modal } from "./SharedUI.jsx";
-import { scaleConfigPoints } from "../lib/roi.js";
+import { insertIndex, scaleConfigPoints } from "../lib/roi.js";
 
 // Display pixels around a point that grab it for dragging.
 const HANDLE_RADIUS = 12;
@@ -15,7 +15,9 @@ function clamp(value, low, high) {
 }
 
 // A still frame with the region drawn over it. Points are in the frame's own pixels.
-export function RoiCanvas({ src, alt = "Khung hình đầu", points, onChange, onDims, disabled = false }) {
+// A click adds a point on the nearest side and can be dragged at once; dragging a point moves it;
+// right-click (or a click in removing mode) removes the point under the cursor.
+export function RoiCanvas({ src, alt = "Khung hình đầu", points, onChange, onDims, disabled = false, removing = false }) {
   const imgRef = useRef(null);
   const drag = useRef(null);
   const [dims, setDims] = useState(null);
@@ -62,13 +64,21 @@ export function RoiCanvas({ src, alt = "Khung hình đầu", points, onChange, o
     if (!rect) return;
     event.preventDefault();
     const index = nearestPoint(event, rect);
+    if (removing) {
+      if (index >= 0) onChange(points.filter((_, position) => position !== index));
+      return;
+    }
     if (index >= 0) {
       drag.current = { index, pointerId: event.pointerId };
       event.currentTarget.setPointerCapture?.(event.pointerId);
       return;
     }
     const point = toFramePoint(event, rect, EDGE_SLACK);
-    if (point) onChange([...points, point]);
+    if (!point) return;
+    const at = insertIndex(points, point);
+    onChange([...points.slice(0, at), point, ...points.slice(at)]);
+    drag.current = { index: at, pointerId: event.pointerId };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
   }
 
   function handlePointerMove(event) {
@@ -81,7 +91,8 @@ export function RoiCanvas({ src, alt = "Khung hình đầu", points, onChange, o
       return;
     }
     if (disabled) return;
-    event.currentTarget.style.cursor = nearestPoint(event, rect) >= 0 ? "move" : "crosshair";
+    const overPoint = nearestPoint(event, rect) >= 0;
+    event.currentTarget.style.cursor = removing ? (overPoint ? "pointer" : "not-allowed") : (overPoint ? "move" : "crosshair");
   }
 
   function endDrag(event) {
@@ -93,15 +104,16 @@ export function RoiCanvas({ src, alt = "Khung hình đầu", points, onChange, o
   function handleContextMenu(event) {
     event.preventDefault();
     if (disabled || !points.length) return;
-    onChange(points.slice(0, -1));
+    const rect = pictureRect();
+    const index = rect ? nearestPoint(event, rect) : -1;
+    if (index >= 0) onChange(points.filter((_, position) => position !== index));
   }
 
-  const radius = dims ? Math.max(5, dims.width * 0.006) : 5;
-  const fontSize = dims ? Math.max(16, dims.width * 0.017) : 16;
+  const radius = dims ? Math.max(6, dims.width / 150) : 6;
 
   return (
     <div
-      className={`roi-canvas ${disabled ? "disabled" : ""}`}
+      className={`roi-canvas ${disabled ? "disabled" : ""} ${removing ? "removing" : ""}`}
       onContextMenu={handleContextMenu}
       onLostPointerCapture={() => { drag.current = null; }}
       onPointerCancel={endDrag}
@@ -125,12 +137,7 @@ export function RoiCanvas({ src, alt = "Khung hình đầu", points, onChange, o
           {points.length >= 3
             ? <polygon points={points.map((point) => point.join(",")).join(" ")} />
             : <polyline points={points.map((point) => point.join(",")).join(" ")} />}
-          {points.map(([x, y], index) => (
-            <g key={index}>
-              <circle cx={x} cy={y} r={radius} />
-              <text fontSize={fontSize} x={x + radius + 3} y={y - radius - 3}>{index + 1}</text>
-            </g>
-          ))}
+          {points.map(([x, y], index) => <circle cx={x} cy={y} key={index} r={radius} />)}
         </svg>
       )}
     </div>
@@ -146,6 +153,7 @@ export default function RoiEditor({ title, subtitle, loadFrame, initialConfig, s
   const [dims, setDims] = useState(null);
   const [points, setPoints] = useState([]);
   const [view, setView] = useState(initialConfig?.view || "unknown");
+  const [removing, setRemoving] = useState(false);
   const loadFrameRef = useRef(loadFrame);
   loadFrameRef.current = loadFrame;
   const configRef = useRef(initialConfig);
@@ -176,6 +184,23 @@ export default function RoiEditor({ title, subtitle, loadFrame, initialConfig, s
     };
   }, [attempt]);
 
+  // Esc leaves removing mode first instead of closing the dialog.
+  useEffect(() => {
+    if (!removing) return undefined;
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setRemoving(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [removing]);
+
+  useEffect(() => {
+    if (!points.length) setRemoving(false);
+  }, [points.length]);
+
   function handleDims(next) {
     setDims(next);
     setPoints(scaleConfigPoints(configRef.current, next));
@@ -199,7 +224,7 @@ export default function RoiEditor({ title, subtitle, loadFrame, initialConfig, s
           </div>
         )}
         {frame.status === "ready" && (
-          <RoiCanvas disabled={saving} onChange={setPoints} onDims={handleDims} points={points} src={frame.url} />
+          <RoiCanvas disabled={saving} onChange={setPoints} onDims={handleDims} points={points} removing={removing} src={frame.url} />
         )}
       </div>
       <div className="roi-editor-toolbar">
@@ -216,11 +241,23 @@ export default function RoiEditor({ title, subtitle, loadFrame, initialConfig, s
           {tooFew ? " · cần ít nhất 3 điểm" : ""}
         </span>
         <div className="roi-editor-tools">
-          <button className="btn btn-sm" disabled={saving || !points.length} onClick={() => setPoints((current) => current.slice(0, -1))} type="button">Bỏ điểm cuối</button>
+          <button
+            aria-pressed={removing}
+            className={`btn btn-sm ${removing ? "roi-remove-on" : ""}`}
+            disabled={saving || !points.length}
+            onClick={() => setRemoving((value) => !value)}
+            type="button"
+          >
+            Xóa điểm
+          </button>
           <button className="btn btn-sm" disabled={saving || !points.length} onClick={() => setPoints([])} type="button">Xóa hết</button>
         </div>
       </div>
-      <p className="roi-editor-hint">Bấm để thêm điểm · kéo một điểm để sửa · chuột phải bỏ điểm cuối · Xóa hết để dùng cả khung hình.</p>
+      <p className="roi-editor-hint">
+        {removing
+          ? "Bấm vào điểm cần xóa · bấm lại Xóa điểm hoặc Esc để thôi."
+          : "Bấm để thêm điểm, kéo để sửa, chuột phải để xóa. Không có điểm nào là cả khung hình."}
+      </p>
       <div className="modal-actions">
         {extraAction && <div className="roi-editor-extra">{extraAction}</div>}
         <button className="btn" disabled={saving} onClick={onCancel} type="button">Hủy</button>

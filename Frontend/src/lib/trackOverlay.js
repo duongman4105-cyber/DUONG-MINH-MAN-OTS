@@ -1,7 +1,42 @@
 // Shared helpers for drawing vehicle boxes over a <video>: used by the video page and the journey page.
 
-export const BOX_COLORS = ["#ec4899", "#22d3ee", "#4ade80", "#fb923c", "#a78bfa", "#f43f5e", "#2dd4bf"];
+// Colours of the engine's result video (g310/vis.py), without its yellow: yellow marks the selected vehicle.
+export const BOX_COLORS = [
+  "#e6194b", "#3cb44b", "#0082c8", "#f58230", "#911eb4", "#46f0f0", "#f032e6",
+  "#d2f53c", "#fabed4", "#008080", "#dcbeff", "#aa6e28", "#800000",
+];
 export const SELECTED_BOX_COLOR = "#facc15";
+const DARK_TAG_COLORS = new Set(["#e6194b", "#0082c8", "#911eb4", "#008080", "#aa6e28", "#800000"]);
+
+// Frame shown by the video: the presented frame from requestVideoFrameCallback when it is current,
+// otherwise the frame that contains currentTime.
+const presentedMediaTime = new WeakMap();
+
+export function watchPresentedFrames(video, onFrame) {
+  if (!video || typeof video.requestVideoFrameCallback !== "function") return () => {};
+  let stopped = false;
+  let callbackId = 0;
+  const onVideoFrame = (_now, meta) => {
+    if (stopped) return;
+    presentedMediaTime.set(video, meta.mediaTime);
+    onFrame();
+    callbackId = video.requestVideoFrameCallback(onVideoFrame);
+  };
+  callbackId = video.requestVideoFrameCallback(onVideoFrame);
+  return () => {
+    stopped = true;
+    video.cancelVideoFrameCallback?.(callbackId);
+  };
+}
+
+export function videoFrameAt(video, fps) {
+  const seconds = video?.currentTime || 0;
+  const mediaTime = presentedMediaTime.get(video);
+  if (mediaTime != null && Math.abs(seconds - mediaTime) < 1.5 / fps) {
+    return Math.max(0, Math.round(mediaTime * fps));
+  }
+  return Math.max(0, Math.floor(seconds * fps + 1e-6));
+}
 
 export function localTrackKey(track) {
   if (!track) return "";
@@ -113,86 +148,84 @@ export function prepareOverlayCanvas(canvas, naturalW, naturalH) {
   };
 }
 
-// Draws one box (video pixel coordinates) with its label; returns the on-screen rectangle or null.
-export function drawTrackBox(context, rect, frame, box, { color, selected, label }) {
+function screenRect(frame, box) {
   const [x1, y1, x2, y2] = box;
-  const x = frame.x + x1 * frame.sx;
-  const y = frame.y + y1 * frame.sy;
-  const boxWidth = (x2 - x1) * frame.sx;
-  const boxHeight = (y2 - y1) * frame.sy;
-  if (boxWidth <= 0 || boxHeight <= 0) return null;
+  const width = (x2 - x1) * frame.sx;
+  const height = (y2 - y1) * frame.sy;
+  if (width <= 0 || height <= 0) return null;
+  return { x: frame.x + x1 * frame.sx, y: frame.y + y1 * frame.sy, width, height };
+}
+
+// Draws one box (video pixel coordinates) like the engine's result video: a 2 px box in the vehicle's colour
+// with a filled tag above it, and a small square of the vehicle's colour. The selected vehicle gets a thick
+// yellow box. Returns the on-screen rectangle or null.
+export function drawTrackBox(context, rect, frame, box, { color, selected, label, swatch }) {
+  const drawn = screenRect(frame, box);
+  if (!drawn) return null;
+  const { x, y, width: boxWidth, height: boxHeight } = drawn;
 
   if (selected) {
-    context.fillStyle = "rgba(250, 204, 21, 0.10)";
-    context.fillRect(x, y, boxWidth, boxHeight);
-    context.save();
-    context.strokeStyle = color;
-    context.lineWidth = 3.5;
-    context.shadowColor = "rgba(0,0,0,0.65)";
-    context.shadowBlur = 4;
+    context.lineWidth = 5;
+    context.strokeStyle = "rgba(15, 23, 42, 0.7)";
     context.strokeRect(x, y, boxWidth, boxHeight);
-    context.restore();
-
-    const corner = Math.min(12, boxWidth * 0.22, boxHeight * 0.22);
-    context.beginPath();
-    context.moveTo(x, y + corner);
-    context.lineTo(x, y);
-    context.lineTo(x + corner, y);
-    context.moveTo(x + boxWidth - corner, y);
-    context.lineTo(x + boxWidth, y);
-    context.lineTo(x + boxWidth, y + corner);
-    context.moveTo(x, y + boxHeight - corner);
-    context.lineTo(x, y + boxHeight);
-    context.lineTo(x + corner, y + boxHeight);
-    context.moveTo(x + boxWidth - corner, y + boxHeight);
-    context.lineTo(x + boxWidth, y + boxHeight);
-    context.lineTo(x + boxWidth, y + boxHeight - corner);
-    context.strokeStyle = color;
-    context.lineWidth = 3.5;
-    context.stroke();
+    context.lineWidth = 3;
+    context.strokeStyle = SELECTED_BOX_COLOR;
+    context.strokeRect(x, y, boxWidth, boxHeight);
   } else {
+    context.lineWidth = 2;
     context.strokeStyle = color;
-    context.lineWidth = 1.8;
     context.strokeRect(x, y, boxWidth, boxHeight);
   }
 
   if (label) {
-    context.font = `700 ${selected ? 11 : 10}px "Be Vietnam Pro", sans-serif`;
-    const labelHeight = selected ? 17 : 15;
-    const labelWidth = Math.min(rect.width - 8, context.measureText(label).width + 10);
-    const labelX = Math.max(frame.x + 2, Math.min(x, frame.x + frame.width - labelWidth - 2));
-    const labelY = y < frame.y + labelHeight + 4
-      ? Math.min(y + 3, frame.y + frame.height - labelHeight - 2)
-      : y - labelHeight - 2;
-    context.fillStyle = color;
-    context.fillRect(labelX, labelY, labelWidth, labelHeight);
-    context.fillStyle = "#101725";
-    context.fillText(label, labelX + 5, labelY + labelHeight - 4, labelWidth - 8);
+    const tagColor = selected ? SELECTED_BOX_COLOR : color;
+    context.font = '600 11px "Be Vietnam Pro", sans-serif';
+    const tagHeight = 16;
+    const swatchSpace = swatch ? 13 : 0;
+    const tagWidth = Math.min(rect.width - 4, context.measureText(label).width + 8 + swatchSpace);
+    const tagX = Math.max(frame.x, Math.min(x - 1, frame.x + frame.width - tagWidth));
+    const tagY = y - tagHeight >= frame.y ? y - tagHeight : Math.min(y, frame.y + frame.height - tagHeight);
+    context.fillStyle = tagColor;
+    context.fillRect(tagX, tagY, tagWidth, tagHeight);
+    context.fillStyle = DARK_TAG_COLORS.has(tagColor) ? "#ffffff" : "#000000";
+    context.fillText(label, tagX + 4, tagY + 12, tagWidth - 8 - swatchSpace);
+    if (swatch) {
+      const size = 9;
+      const swatchX = tagX + tagWidth - size - 4;
+      const swatchY = tagY + (tagHeight - size) / 2;
+      context.fillStyle = swatch;
+      context.fillRect(swatchX, swatchY, size, size);
+      context.lineWidth = 1;
+      context.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      context.strokeRect(swatchX, swatchY, size, size);
+    }
   }
-  return { x, y, width: boxWidth, height: boxHeight };
+  return drawn;
 }
 
-// Draws every box of the current video frame; returns the on-screen rectangles for hit testing.
+// Every vehicle in the frame can be clicked; only the selected one is drawn when showAll is off.
 export function drawFrameOverlay(canvas, video, {
-  boxIndexes, fps, width, height, selectedKey, showAll, label, visible = true,
+  boxIndexes, fps, width, height, selectedKey, showAll, label, swatch, visible = true,
 }) {
   const prepared = prepareOverlayCanvas(canvas, video.videoWidth || width, video.videoHeight || height);
   const hitboxes = [];
   if (!prepared?.frame || !visible || !boxIndexes.length) return hitboxes;
   const { context, rect, frame } = prepared;
-  const currentFrame = Math.round(video.currentTime * fps);
+  const currentFrame = videoFrameAt(video, fps);
   boxIndexes
     .map((index) => resolveTrackBox(index, currentFrame))
     .filter((item) => item?.track && Array.isArray(item.box) && item.box.length >= 4)
     .map((item) => ({ ...item, selected: Boolean(selectedKey && localTrackKey(item.track) === selectedKey) }))
     .sort((left, right) => Number(left.selected) - Number(right.selected))
     .forEach(({ track, box, selected }) => {
-      if (!selected && !showAll) return;
-      const drawn = drawTrackBox(context, rect, frame, box, {
-        color: selected ? SELECTED_BOX_COLOR : trackColor(track),
-        selected,
-        label: label(track),
-      });
+      const drawn = selected || showAll
+        ? drawTrackBox(context, rect, frame, box, {
+          color: trackColor(track),
+          selected,
+          label: label(track),
+          swatch: swatch?.(track),
+        })
+        : screenRect(frame, box);
       if (drawn) hitboxes.push({ track, ...drawn });
     });
   return hitboxes;
