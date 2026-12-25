@@ -30,6 +30,15 @@ function isBatchSealed(batch) {
   return batch?.is_sealed === true || batch?.is_sealed === 1 || batch?.is_sealed === "1";
 }
 
+const PROGRESS_REFRESH_MS = 5000;
+
+// A batch whose progress can still change: a video waiting or processing, or matching running.
+function batchIsBusy(batch) {
+  if (!batch) return false;
+  if (batch.match_status === "matching") return true;
+  return (batch.jobs || []).some((job) => job.status === "pending" || job.status === "processing");
+}
+
 // The batch's own matching options, folded by default; changing them runs the match again.
 function BatchMatchOptions({ batch, canRun, disabled, running, onRun }) {
   const savedKey = JSON.stringify(batch.match_options || null);
@@ -173,6 +182,44 @@ export default function BatchesPage({
     if (initialBatchId) openBatchDetail(initialBatchId, true);
     return () => { detailRequest.current += 1; };
   }, [initialBatchId]);
+
+  // While the open batch still has videos waiting or processing, or is being matched, reload its progress
+  // every few seconds (not while the tab is hidden). The batch list and match runs reload when a video
+  // finishes and once everything is done.
+  const selectedBusy = batchIsBusy(selectedBatch);
+  const selectedId = selectedBatch?.batch_id;
+  useEffect(() => {
+    if (!selectedId || !selectedBusy) return undefined;
+    let stopped = false;
+    let doneCount = null;
+    const tick = async () => {
+      if (document.hidden) return;
+      const request = detailRequest.current;
+      try {
+        const detail = await getBatchDetails(selectedId);
+        if (stopped || request !== detailRequest.current) return;
+        setSelectedBatch(detail);
+        const done = (detail.jobs || []).filter((job) => job.status === "done").length;
+        const finished = !batchIsBusy(detail);
+        if ((doneCount !== null && done !== doneCount) || finished) onRefreshGlobal();
+        doneCount = done;
+        if (finished) {
+          const response = await listMatchRuns(selectedId);
+          if (!stopped && request === detailRequest.current) setHistory(response);
+        }
+      } catch {
+        // Keep what is shown; the next tick tries again.
+      }
+    };
+    const timer = window.setInterval(tick, PROGRESS_REFRESH_MS);
+    const onVisible = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [selectedId, selectedBusy]);
 
   async function handleInspectJob(jobId) {
     try {
