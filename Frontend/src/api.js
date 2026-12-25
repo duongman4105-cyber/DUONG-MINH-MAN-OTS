@@ -245,6 +245,9 @@ export const runBatchMatch = (batchId, options) =>
     });
 export const listMatchDecisions = (batchId) =>
   request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions`);
+// Sighting details per tracklet, for reviewed pairs that are no longer candidates of the active run.
+export const listBatchTracklets = async (batchId) =>
+  trackletDetails(await readEventPages(readEvents, { batch_id: batchId, sort: "asc" }));
 const splitOnServer = (batchId, payload) =>
   request(`/api/v1/batches/${encodeURIComponent(batchId)}/split`, {
     method: "POST",

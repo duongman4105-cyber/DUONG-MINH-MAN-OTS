@@ -223,6 +223,22 @@ export default function App() {
   const loadRequestId = useRef(0);
   const workerStatusRequestId = useRef(0);
 
+  // The bell and account menus close on a click or tap outside them, or on Escape.
+  useEffect(() => {
+    if (!notifOpen && !profileOpen) return undefined;
+    const closeMenus = () => { setNotifOpen(false); setProfileOpen(false); };
+    const onPointerDown = (event) => {
+      if (!(event.target instanceof Element) || !event.target.closest(".topbar-menu-anchor")) closeMenus();
+    };
+    const onKeyDown = (event) => { if (event.key === "Escape") closeMenus(); };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [notifOpen, profileOpen]);
+
   const notify = useCallback((msg, error = false, undo = null) => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     setToast({ msg, error, undo });

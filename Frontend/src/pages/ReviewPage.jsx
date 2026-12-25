@@ -3,6 +3,7 @@ import { CheckCircle2, Download, RotateCcw, Sparkles, Video, ZoomIn } from "luci
 import {
   deleteMatchDecision,
   getBatchDetails,
+  listBatchTracklets,
   listCandidates,
   listMatchDecisions,
   runBatchMatch,
@@ -10,7 +11,8 @@ import {
 } from "../api.js";
 import { AuthImage, EmptyState, ErrorState, LoadingSkeleton, Modal, StatusBadge } from "../components/SharedUI.jsx";
 import { labelColor, labelVehicleType } from "../lib/labels.js";
-import { formatTimeOnly } from "../lib/format.js";
+import { formatDateTimeSeconds, formatTimeOnly } from "../lib/format.js";
+import { buildReviewItems, itemsForFilter } from "../lib/reviewQueue.js";
 
 function matchScore(score) {
   return score != null && score !== "" && Number.isFinite(Number(score)) ? Number(score).toFixed(2) : "—";
@@ -42,7 +44,6 @@ function queueDetail(cand, evA) {
 export default function ReviewPage({ batches, initialBatchId, pendingAllBatches, onRefreshGlobal, onOpenVideo, onAskConfirm, onNotify }) {
   const [batchId, setBatchId] = useState(() => initialBatchId || batches[0]?.batch_id || "");
   const requestId = useRef(0);
-  const visibleBatch = useRef(batchId);
   const [term, setTerm] = useState("");
   const [candidates, setCandidates] = useState([]);
   const [decisions, setDecisions] = useState([]);
@@ -81,11 +82,16 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
         listMatchDecisions(batchId),
       ]);
       if (requestId.current !== id) return;
+      let tracklets = candRes.tracklets;
+      if (!reuseDetails && !tracklets && decisionRes.data?.length) {
+        tracklets = await listBatchTracklets(batchId);
+        if (requestId.current !== id) return;
+      }
       setCandidates(candRes.data || []);
       setDecisions(decisionRes.data || []);
       setJobs(batchRes.jobs || []);
-      if (!reuseDetails || candRes.tracklets) {
-        setEventsMap(new Map(Object.entries(candRes.tracklets || {})));
+      if (!reuseDetails || tracklets) {
+        setEventsMap(new Map(Object.entries(tracklets || {})));
       }
     } catch (err) {
       if (requestId.current === id) setError(err.message);
@@ -95,7 +101,6 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
   }, [batchId]);
 
   useEffect(() => {
-    visibleBatch.current = batchId;
     setCandidates([]);
     setSelectedId(null);
     setTerm("");
@@ -103,13 +108,14 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
     return () => { requestId.current += 1; };
   }, [loadBatchReview]);
 
+  const reviewItems = useMemo(() => buildReviewItems(candidates, decisions, eventsMap), [candidates, decisions, eventsMap]);
+
   const filtered = useMemo(() => {
     const q = term.trim().toLowerCase();
-    return candidates.filter((c) => (statusFilter === "all" || c.status === statusFilter)
-      && (!q || [c.tracklet_a, c.tracklet_b, c.camera_a, c.camera_b, c.global_id_a, c.global_id_b,
+    return itemsForFilter(reviewItems, statusFilter).filter((c) => (!q || [c.tracklet_a, c.tracklet_b, c.camera_a, c.camera_b, c.global_id_a, c.global_id_b,
         eventsMap.get(c.tracklet_a)?.plate_text, eventsMap.get(c.tracklet_b)?.plate_text]
         .some((value) => value?.toLowerCase().includes(q))));
-  }, [candidates, statusFilter, term, eventsMap]);
+  }, [reviewItems, statusFilter, term, eventsMap]);
 
   useEffect(() => {
     if (!filtered.some((c) => c.id === selectedId)) {
@@ -117,7 +123,7 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
     }
   }, [filtered, selectedId]);
 
-  const pendingHere = candidates.filter((c) => c.status === "pending").length;
+  const pendingHere = reviewItems.pending.length;
   const current = filtered.find((c) => c.id === selectedId) || null;
   const currentIndex = filtered.findIndex((c) => c.id === selectedId);
   const evA = current ? eventsMap.get(current.tracklet_a) : null;
@@ -150,10 +156,6 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
         tracklet_b: cand.tracklet_b,
         decision,
       });
-      onNotify("Đã lưu quyết định vào hàng chờ. Bấm 'Áp dụng & ghép lại' khi duyệt xong.", false, async () => {
-        await deleteMatchDecision(batchId, cand.tracklet_a, cand.tracklet_b);
-        if (visibleBatch.current === batchId) loadBatchReview({ reuseDetails: true });
-      });
       await loadBatchReview({ reuseDetails: true });
     } catch (err) {
       onNotify(err.message, true);
@@ -167,7 +169,6 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
     setSaving(true);
     try {
       await deleteMatchDecision(batchId, cand.tracklet_a, cand.tracklet_b);
-      onNotify("Đã xóa quyết định đã lưu cho cặp này.");
       await loadBatchReview({ reuseDetails: true });
     } catch (err) {
       onNotify(err.message, true);
@@ -256,9 +257,10 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
       <div className="review-layout">
         <aside className="card" style={{ padding: 14, display: "grid", gap: 10, alignContent: "start" }}>
           <div className="review-row">
-            <strong style={{ fontSize: 15 }}>Hàng chờ ({filtered.length}) · Đã duyệt {decisions.length}</strong>
-            <select className="in" onChange={(e) => setStatusFilter(e.target.value)} style={{ minHeight: 34 }} value={statusFilter}>
+            <strong style={{ fontSize: 15 }}>{statusFilter === "pending" ? "Hàng chờ" : "Cặp xe"} ({filtered.length}) · Đã duyệt {decisions.length}</strong>
+            <select aria-label="Lọc theo trạng thái duyệt" className="in" onChange={(e) => setStatusFilter(e.target.value)} style={{ minHeight: 34 }} value={statusFilter}>
               <option value="pending">Chờ duyệt</option>
+              <option value="reviewed">Đã duyệt</option>
               <option value="same">Cùng xe</option>
               <option value="different">Khác xe</option>
               <option value="all">Tất cả</option>
@@ -284,12 +286,20 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
                   <span className="table-subtext" title={`${c.tracklet_a || "—"} → ${c.tracklet_b || "—"}`}>
                     {queueDetail(c, eventsMap.get(c.tracklet_a))}
                   </span>
-                  <span className="table-subtext" title={scoreTitle(c.score)}>{matchScoreText(c.score)}</span>
+                  {c.decided_at ? (
+                    <span className="table-subtext">Duyệt {formatDateTimeSeconds(c.decided_at)}{c.decided_by ? ` · ${c.decided_by}` : ""}</span>
+                  ) : (
+                    <span className="table-subtext" title={scoreTitle(c.score)}>{matchScoreText(c.score)}</span>
+                  )}
                 </button>
               ))}
             </div>
           ) : (
-            <EmptyState description="Không có cặp nghi vấn nào ở trạng thái đã chọn." icon={CheckCircle2} title="Hàng chờ trống" />
+            statusFilter === "pending" ? (
+              <EmptyState description="Không có cặp nghi vấn nào đang chờ duyệt." icon={CheckCircle2} title="Hàng chờ trống" />
+            ) : (
+              <EmptyState description="Chưa có cặp nào được duyệt ở trạng thái đã chọn." icon={CheckCircle2} title="Chưa có cặp đã duyệt" />
+            )
           )}
         </aside>
 
@@ -318,6 +328,9 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
               <div className="review-summary">
                 <span title={scoreTitle(current.score)}>Mức giống <strong>{matchScoreText(current.score)}</strong></span>
                 <span>Lý do duyệt · {current.kind || "Chưa có thông tin"}</span>
+                {current.decided_at && (
+                  <span>Đã duyệt <strong>{current.status === "same" ? "Cùng xe" : "Khác xe"}</strong> · {formatDateTimeSeconds(current.decided_at)}{current.decided_by ? ` · ${current.decided_by}` : ""}</span>
+                )}
                 {current.status !== "pending" && (
                   <button className="btn btn-sm" disabled={saving} onClick={() => undoDecision(current)} type="button">
                     <RotateCcw size={14} /> Hoàn tác quyết định
