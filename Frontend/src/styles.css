@@ -948,6 +948,32 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 @media (min-width: 701px) and (max-width: 1280px) {
   .events-table th, .events-table td { padding-inline: 8px; }
 }
+/* Phones: one compact card per event, photo on the left and short lines beside it. */
+@media (max-width: 700px) {
+  .events-table tr {
+    display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; column-gap: 12px; row-gap: 3px; align-items: center;
+    grid-template-areas: "img type plate" "img cam cam" "img time conf" "img batch batch" "img act act";
+  }
+  .events-table td, .events-table td.stack-title, .events-table td.stack-actions { display: block; width: auto; padding: 0; text-align: left; }
+  .events-table td[data-label]::before { content: none; }
+  .events-table td.stack-title { grid-area: img; align-self: start; }
+  .events-table .stack-title .mini-crop { width: 72px; height: 54px; }
+  .events-table .event-image-button .zoom-badge { width: 18px; height: 18px; }
+  .events-table .ev-type { grid-area: type; min-width: 0; }
+  .events-table .ev-type > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .events-table .ev-type .table-subtext { display: inline; margin-left: 4px; }
+  .events-table .ev-type .table-subtext::before { content: "· "; }
+  .events-table .ev-plate { grid-area: plate; justify-self: end; }
+  .events-table .ev-cam { grid-area: cam; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .events-table .ev-cam .events-cam { display: inline; min-width: 0; font-weight: 600; }
+  .events-table .ev-time { grid-area: time; font-size: 13px; }
+  .events-table .ev-time .table-subtext { display: inline; margin-left: 4px; }
+  .events-table .ev-batch { grid-area: batch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .events-table td.ev-batch[data-label]::before { content: "Đợt "; color: #748299; font-size: 12px; }
+  .events-table .ev-batch .events-batch { display: inline; min-width: 0; font-size: 12px; }
+  .events-table .ev-conf { grid-area: conf; justify-self: end; font-size: 13px; }
+  .events-table td.stack-actions { grid-area: act; justify-self: end; padding-top: 4px; }
+}
 
 /* Đợt video: row actions on one line, wrapped in a div so the <td> stays a table cell. */
 .batch-row-actions { display: flex; align-items: center; gap: 6px; }

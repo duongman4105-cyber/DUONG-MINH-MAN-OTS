@@ -234,22 +234,22 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
                           </button>
                         ) : <AuthImage className="mini-crop" path={ev.image_path} />}
                       </td>
-                      <td data-label="Thời gian">
+                      <td className="ev-time" data-label="Thời gian">
                         <div>
                           <strong className="nowrap">{timeText}</strong>
                           {dateText && <span className="table-subtext nowrap">{dateText}</span>}
                         </div>
                       </td>
-                      <td data-label="Camera"><strong className="events-cam">{ev.cam_name || ev.cam_id}</strong></td>
-                      <td data-label="Đợt video"><span className="events-batch">{batchLabelById(batches, ev.batch_id, isAdmin)}</span></td>
-                      <td data-label="Biển số"><span className="plate-chip nowrap">{ev.plate_text || "Chưa đọc"}</span></td>
-                      <td data-label="Loại & Màu">
+                      <td className="ev-cam" data-label="Camera"><strong className="events-cam">{ev.cam_name || ev.cam_id}</strong></td>
+                      <td className="ev-batch" data-label="Đợt video"><span className="events-batch">{batchLabelById(batches, ev.batch_id, isAdmin)}</span></td>
+                      <td className="ev-plate" data-label="Biển số"><span className="plate-chip nowrap">{ev.plate_text || "Chưa đọc"}</span></td>
+                      <td className="ev-type" data-label="Loại & Màu">
                         <div>
                           <strong className="nowrap">{labelVehicleType(ev.vehicle_type)}</strong>
                           <span className="table-subtext nowrap">{labelColor(ev.color)}</span>
                         </div>
                       </td>
-                      <td data-label="Độ tin cậy">
+                      <td className="ev-conf" data-label="Độ tin cậy">
                         <span className="nowrap" style={{ color: conf.tone === "ok" ? "#157347" : "#b45309", fontWeight: 700 }}>
                           {conf.text}
                         </span>

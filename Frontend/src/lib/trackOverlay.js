@@ -231,18 +231,36 @@ export function drawFrameOverlay(canvas, video, {
   return hitboxes;
 }
 
-// Clicks count a little outside each box (6 px a side, at least 24×24 px) so small, far vehicles are easy to pick.
-// Where boxes overlap, the smallest one wins.
-const HIT_PADDING = 6;
-const HIT_MIN_SIZE = 24;
+// Clicks count a little outside each box so small, far vehicles are easy to pick: 6 px a side and at least
+// 24×24 px for a mouse, 14 px a side and at least 44×44 px for a finger.
+// A box that contains the point beats one that is only near it; among those, the smallest wins,
+// and among near ones, the closest.
+const HIT_AREA = {
+  mouse: { padding: 6, minSize: 24 },
+  touch: { padding: 14, minSize: 44 },
+};
 
-export function hitTestBoxes(hitboxes, x, y) {
-  return hitboxes
-    .filter((item) => {
-      const padX = Math.max(HIT_PADDING, (HIT_MIN_SIZE - item.width) / 2);
-      const padY = Math.max(HIT_PADDING, (HIT_MIN_SIZE - item.height) / 2);
-      return x >= item.x - padX && x <= item.x + item.width + padX
-        && y >= item.y - padY && y <= item.y + item.height + padY;
-    })
-    .sort((left, right) => left.width * left.height - right.width * right.height)[0] || null;
+export function hitTestBoxes(hitboxes, x, y, { touch = false } = {}) {
+  const { padding, minSize } = touch ? HIT_AREA.touch : HIT_AREA.mouse;
+  let best = null;
+  for (const item of hitboxes) {
+    const padX = Math.max(padding, (minSize - item.width) / 2);
+    const padY = Math.max(padding, (minSize - item.height) / 2);
+    const dx = Math.max(item.x - x, 0, x - item.x - item.width);
+    const dy = Math.max(item.y - y, 0, y - item.y - item.height);
+    if (dx > padX || dy > padY) continue;
+    const distance = Math.hypot(dx, dy);
+    const area = item.width * item.height;
+    if (!best || distance < best.distance || (distance === best.distance && area < best.area)) {
+      best = { item, distance, area };
+    }
+  }
+  return best?.item || null;
+}
+
+// True when a click or pointer event came from a finger (or the device only has a coarse pointer).
+export function isTouchEvent(event) {
+  const pointerType = event?.nativeEvent?.pointerType ?? event?.pointerType;
+  if (pointerType) return pointerType === "touch";
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches);
 }

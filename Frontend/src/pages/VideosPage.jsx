@@ -9,7 +9,7 @@ import { AuthImage, EmptyState, ErrorState, Modal } from "../components/SharedUI
 import { formatClipLabel, formatDate } from "../lib/format.js";
 import { COLOR_HEX, labelColor, labelVehicleType, labelView } from "../lib/labels.js";
 import {
-  buildBoxIndex, drawFrameOverlay, hitTestBoxes, localTrackKey, parseKeyframeBox, trackColor,
+  buildBoxIndex, drawFrameOverlay, hitTestBoxes, isTouchEvent, localTrackKey, parseKeyframeBox, trackColor,
   watchPresentedFrames,
 } from "../lib/trackOverlay.js";
 
@@ -203,7 +203,7 @@ function VideoTile({
   function hitAt(event) {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return null;
-    return hitTestBoxes(activeHitboxes.current, event.clientX - rect.left, event.clientY - rect.top);
+    return hitTestBoxes(activeHitboxes.current, event.clientX - rect.left, event.clientY - rect.top, { touch: isTouchEvent(event) });
   }
 
   // A box selects its vehicle; empty space clears the selection and does nothing else.
@@ -380,7 +380,7 @@ function ExpandedVideo({
   function hitAt(event) {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return null;
-    return hitTestBoxes(hitboxes.current, event.clientX - rect.left, event.clientY - rect.top);
+    return hitTestBoxes(hitboxes.current, event.clientX - rect.left, event.clientY - rect.top, { touch: isTouchEvent(event) });
   }
 
   const title = `Camera ${job.camera_id}${job.view && job.view !== "unknown" ? ` · ${labelView(job.view)}` : ""}`;
