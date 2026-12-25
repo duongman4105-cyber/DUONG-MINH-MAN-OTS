@@ -39,7 +39,7 @@ function queueDetail(cand, evA) {
   return parts.length ? parts.join(" · ") : "—";
 }
 
-export default function ReviewPage({ batches, initialBatchId, pendingAllBatches, matchSettings, onRefreshGlobal, onOpenVideo, onAskConfirm, onNotify }) {
+export default function ReviewPage({ batches, initialBatchId, pendingAllBatches, onRefreshGlobal, onOpenVideo, onAskConfirm, onNotify }) {
   const [batchId, setBatchId] = useState(() => initialBatchId || batches[0]?.batch_id || "");
   const requestId = useRef(0);
   const visibleBatch = useRef(batchId);
@@ -184,7 +184,7 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
       onOk: async () => {
         setSaving(true);
         try {
-          await runBatchMatch(batchId, matchSettings || { mode: "hybrid" });
+          await runBatchMatch(batchId);
           onNotify("Đã chạy ghép lại đợt theo quyết định duyệt.");
           await Promise.all([loadBatchReview(), onRefreshGlobal()]);
         } catch (err) {

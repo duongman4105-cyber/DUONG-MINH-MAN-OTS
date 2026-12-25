@@ -233,12 +233,16 @@ export async function listCandidates(batchId, status, { reuseDetails = false } =
   return reuseDetails ? response : withDetails(batchId, response);
 }
 
-export const runBatchMatch = (batchId, payload = {}) =>
-  request(`/api/v1/batches/${encodeURIComponent(batchId)}/match`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+// Without options the batch is matched again with its own saved options;
+// with options they replace the saved ones once the run succeeds.
+export const runBatchMatch = (batchId, options) =>
+  request(`/api/v1/batches/${encodeURIComponent(batchId)}/match`, options === undefined
+    ? { method: "POST" }
+    : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options),
+    });
 export const listMatchDecisions = (batchId) =>
   request(`/api/v1/batches/${encodeURIComponent(batchId)}/decisions`);
 const splitOnServer = (batchId, payload) =>

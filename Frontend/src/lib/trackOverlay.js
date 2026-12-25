@@ -171,3 +171,45 @@ export function drawTrackBox(context, rect, frame, box, { color, selected, label
   }
   return { x, y, width: boxWidth, height: boxHeight };
 }
+
+// Draws every box of the current video frame; returns the on-screen rectangles for hit testing.
+export function drawFrameOverlay(canvas, video, {
+  boxIndexes, fps, width, height, selectedKey, showAll, label, visible = true,
+}) {
+  const prepared = prepareOverlayCanvas(canvas, video.videoWidth || width, video.videoHeight || height);
+  const hitboxes = [];
+  if (!prepared?.frame || !visible || !boxIndexes.length) return hitboxes;
+  const { context, rect, frame } = prepared;
+  const currentFrame = Math.round(video.currentTime * fps);
+  boxIndexes
+    .map((index) => resolveTrackBox(index, currentFrame))
+    .filter((item) => item?.track && Array.isArray(item.box) && item.box.length >= 4)
+    .map((item) => ({ ...item, selected: Boolean(selectedKey && localTrackKey(item.track) === selectedKey) }))
+    .sort((left, right) => Number(left.selected) - Number(right.selected))
+    .forEach(({ track, box, selected }) => {
+      if (!selected && !showAll) return;
+      const drawn = drawTrackBox(context, rect, frame, box, {
+        color: selected ? SELECTED_BOX_COLOR : trackColor(track),
+        selected,
+        label: label(track),
+      });
+      if (drawn) hitboxes.push({ track, ...drawn });
+    });
+  return hitboxes;
+}
+
+// Clicks count a little outside each box (6 px a side, at least 24×24 px) so small, far vehicles are easy to pick.
+// Where boxes overlap, the smallest one wins.
+const HIT_PADDING = 6;
+const HIT_MIN_SIZE = 24;
+
+export function hitTestBoxes(hitboxes, x, y) {
+  return hitboxes
+    .filter((item) => {
+      const padX = Math.max(HIT_PADDING, (HIT_MIN_SIZE - item.width) / 2);
+      const padY = Math.max(HIT_PADDING, (HIT_MIN_SIZE - item.height) / 2);
+      return x >= item.x - padX && x <= item.x + item.width + padX
+        && y >= item.y - padY && y <= item.y + item.height + padY;
+    })
+    .sort((left, right) => left.width * left.height - right.width * right.height)[0] || null;
+}

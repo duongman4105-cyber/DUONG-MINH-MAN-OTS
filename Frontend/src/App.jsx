@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
-  Sliders,
   UserPlus,
   Video,
   X,
@@ -51,7 +50,7 @@ import Logo from "./components/Logo.jsx";
 import { ConfirmDialog, Modal, RoleGate, Toast, VideoModal } from "./components/SharedUI.jsx";
 import { getRangeBounds } from "./lib/format.js";
 import { ROLE_LABELS } from "./lib/labels.js";
-import { ModelsPage, QualityPage, SettingsPage, UsersPage } from "./pages/AdminPages.jsx";
+import { ModelsPage, QualityPage, UsersPage } from "./pages/AdminPages.jsx";
 import BatchesPage from "./pages/BatchesPage.jsx";
 import CamerasPage from "./pages/CamerasPage.jsx";
 import EventsPage from "./pages/EventsPage.jsx";
@@ -72,9 +71,8 @@ const ADMIN_NAV = [
   { id: "events", label: "Nhật ký sự kiện", short: "Nhật ký", icon: FileText },
   { id: "review", label: "Duyệt ghép", icon: CheckSquare, badgeKey: "candidates" },
   { id: "my-reports", label: "Báo cáo ghép sai", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
-  { id: "cameras", label: "Camera và đường đi", short: "Camera", icon: Camera },
+  { id: "cameras", label: "Camera", icon: Camera },
   { id: "models", label: "Mô hình nhận diện", short: "Mô hình", icon: Cpu },
-  { id: "settings", label: "Cài đặt xử lý", short: "Cài đặt", icon: Sliders },
   { id: "quality", label: "Chất lượng hệ thống", short: "Chất lượng", icon: BarChart3 },
   { id: "users", label: "Người dùng & lịch sử thao tác", short: "Người dùng", icon: UserPlus },
 ];
@@ -87,11 +85,12 @@ const USER_NAV = [
   { id: "my-reports", label: "Báo cáo của tôi", short: "Báo cáo", icon: AlertCircle, badgeKey: "reports" },
 ];
 
-const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models", "settings", "quality", "users"]);
+const ADMIN_ONLY_IDS = new Set(["main", "batches", "review", "cameras", "models", "quality", "users"]);
 const ACTIVE_PAGE_KEY = "mtmct_active_page";
 const ACTIVE_BATCH_KEY = "mtmct_active_batch";
 const NAVIGABLE_PAGE_IDS = new Set([...ADMIN_NAV, ...USER_NAV].map(({ id }) => id));
-const SETTINGS_KEY = "g310_match_settings";
+// Matching options used to be kept per browser; they are now saved with each batch.
+const LEGACY_SETTINGS_KEY = "g310_match_settings";
 const KAGGLE_COOLDOWN_MS = 180_000;
 
 function formatCooldown(seconds) {
@@ -194,24 +193,9 @@ export default function App() {
   const [searchSeedPlate, setSearchSeedPlate] = useState("");
   const [selectedTrack, setSelectedTrack] = useState(null);
 
-  // Processing defaults for this browser
-  const [matchSettings, setMatchSettings] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
-      if (saved) return saved;
-    } catch {}
-    return {
-      mode: "hybrid",
-      type_mode: "coarse",
-      max_gap_s: 30,
-      mutual_enabled: true,
-      plate_enabled: false,
-      same_view_thr_auto: 0.5,
-      same_view_thr_candidate: 0.4,
-      cross_view_thr_auto: 0.55,
-      cross_view_thr_candidate: 0.45,
-    };
-  });
+  useEffect(() => {
+    try { localStorage.removeItem(LEGACY_SETTINGS_KEY); } catch {}
+  }, []);
 
   const [reportList, setReportList] = useState(null);
   const [reportVersion, setReportVersion] = useState(0);
@@ -817,7 +801,6 @@ export default function App() {
                 pendingAllBatches={pendingCandidates}
                 initialBatchId={targetBatchId}
                 batches={batches}
-                matchSettings={matchSettings}
                 onAskConfirm={(cfg) => setConfirmDlg({ ...cfg, onOk: async () => { setConfirmDlg(null); await cfg.onOk?.(); } })}
                 onNotify={notify}
                 onOpenVideo={openVideoModal}
@@ -832,11 +815,6 @@ export default function App() {
                 initialBatchId={targetBatchId}
                 batches={batches}
                 cameras={cameras}
-                matchSettings={matchSettings}
-                onSaveMatchSettings={(next) => {
-                  setMatchSettings(next);
-                  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch {}
-                }}
                 onAskConfirm={(cfg) => setConfirmDlg({
                   ...cfg,
                   onOk: async () => { setConfirmDlg(null); await cfg.onOk?.(); },
@@ -865,19 +843,6 @@ export default function App() {
           {page === "models" && (
             <RoleGate allow={isAdmin} onGoHome={() => navigateTo("user-home")}>
               <ModelsPage onNotify={notify} />
-            </RoleGate>
-          )}
-
-          {page === "settings" && (
-            <RoleGate allow={isAdmin} onGoHome={() => navigateTo("user-home")}>
-              <SettingsPage
-                matchSettings={matchSettings}
-                onNotify={notify}
-                onSaveMatchSettings={(next) => {
-                  setMatchSettings(next);
-                  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch {}
-                }}
-              />
             </RoleGate>
           )}
 

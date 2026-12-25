@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Car, Download, Maximize2, Pause, Play, Video as VideoIcon,
+  Car, Download, Maximize2, Pause, Play, RefreshCw, Video as VideoIcon,
 } from "lucide-react";
 import {
   getBatchDetails, getBatchVideoOverlays, getVideoStreamUrl, resolveApiUrl,
 } from "../api.js";
-import { AuthImage, EmptyState, ErrorState, VideoModal } from "../components/SharedUI.jsx";
+import { AuthImage, EmptyState, ErrorState, Modal } from "../components/SharedUI.jsx";
 import { formatClipLabel, formatDate } from "../lib/format.js";
 import { labelColor, labelVehicleType, labelView } from "../lib/labels.js";
 import {
-  SELECTED_BOX_COLOR, buildBoxIndex, drawTrackBox, localTrackKey, parseKeyframeBox, prepareOverlayCanvas,
-  resolveTrackBox, trackColor,
+  buildBoxIndex, drawFrameOverlay, hitTestBoxes, localTrackKey, parseKeyframeBox, trackColor,
 } from "../lib/trackOverlay.js";
 
 const CAMERA_LIMIT = 4;
@@ -57,6 +56,16 @@ function clock(value, tenths = false) {
     hourCycle: "h23",
   }).format(date);
   return tenths ? `${time}.${Math.floor(date.getMilliseconds() / 100)}` : time;
+}
+
+function jobHasBoxes(job) {
+  return job.has_boxes ?? (Array.isArray(job.tracklets) && job.tracklets.some((track) => track?.boxes?.length));
+}
+
+function mediaTime(seconds) {
+  if (!Number.isFinite(seconds)) return "0:00";
+  const whole = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
 function edgeLabel(value) {
@@ -116,7 +125,7 @@ function VideoTile({
     const end = timestampMs(track.t_end) ?? start;
     return start != null && end != null && masterTimeMs >= start && masterTimeMs <= end;
   });
-  const hasBoxes = job.has_boxes ?? tracklets.some((track) => track.boxes?.length);
+  const hasBoxes = jobHasBoxes(job);
   const fallbackPresence = hasBoxes ? [] : presence;
   const camClock = videoStartMs == null ? null : videoStartMs + currentTrackSeconds * 1000;
 
@@ -158,33 +167,15 @@ function VideoTile({
     const canvas = canvasRef.current;
     const video = videoElementRef.current;
     if (!canvas || !video) return;
-
-    const prepared = prepareOverlayCanvas(canvas, video.videoWidth || width, video.videoHeight || height);
-    activeHitboxes.current = [];
-    if (!prepared?.frame || !hasFrame || !boxIndexes.length) return;
-    const { context, rect, frame } = prepared;
-
-    const currentFrame = Math.round(video.currentTime * fps);
-    const selectedKey = selectedTrack ? localTrackKey(selectedTrack) : null;
-    const items = boxIndexes
-      .map((index) => resolveTrackBox(index, currentFrame))
-      .filter((item) => item?.track && Array.isArray(item.box) && item.box.length >= 4)
-      .sort((left, right) => {
-        const leftSelected = selectedKey && localTrackKey(left?.track) === selectedKey;
-        const rightSelected = selectedKey && localTrackKey(right?.track) === selectedKey;
-        return Number(leftSelected) - Number(rightSelected);
-      });
-
-    items.forEach(({ track, box }) => {
-      const selected = Boolean(selectedKey && localTrackKey(track) === selectedKey);
-      if (!selected && !showAllBoxes) return;
-      const drawn = drawTrackBox(context, rect, frame, box, {
-        color: selected ? SELECTED_BOX_COLOR : trackColor(track),
-        selected,
-        label: vehicleLabel(track),
-      });
-      if (!drawn) return;
-      activeHitboxes.current.push({ track, id: track?.global_id || track?.tracklet_id || "", ...drawn });
+    activeHitboxes.current = drawFrameOverlay(canvas, video, {
+      boxIndexes,
+      fps,
+      width,
+      height,
+      selectedKey: selectedTrack ? localTrackKey(selectedTrack) : null,
+      showAll: showAllBoxes,
+      label: vehicleLabel,
+      visible: hasFrame,
     });
   };
   drawOverlayRef.current = drawOverlay;
@@ -193,36 +184,27 @@ function VideoTile({
     drawOverlayRef.current();
   }, [boxIndexes, hasFrame, masterTimeMs, selectedTrack, showAllBoxes, videoReadyVersion]);
 
+  function hitAt(event) {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    return hitTestBoxes(activeHitboxes.current, event.clientX - rect.left, event.clientY - rect.top);
+  }
+
+  // A box selects its vehicle; empty space clears the selection and does nothing else.
   function selectCanvasTrack(event) {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
-    const hit = activeHitboxes.current
-      .filter((item) => item?.track
-        && x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
-      .sort((left, right) => left.width * left.height - right.width * right.height)[0];
-    if (hit?.track) onSelectTrack(hit.track);
-    else onExpand();
+    const hit = hitAt(event);
+    onSelectTrack(hit?.track || null, job.camera_id);
   }
 
   function updateCanvasCursor(event) {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
-    const hit = activeHitboxes.current
-      .filter((item) => item?.track
-        && x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
-      .sort((left, right) => left.width * left.height - right.width * right.height)[0];
+    const hit = hitAt(event);
     event.currentTarget.style.cursor = hit ? "pointer" : "default";
-    event.currentTarget.title = hit ? (isAdmin ? `${vehicleLabel(hit.track)} · ${hit.id}` : vehicleLabel(hit.track)) : "";
+    event.currentTarget.title = hit ? vehicleLabel(hit.track) : "";
   }
 
   return (
     <article className="video-tile">
-      <div className={`video-stage ${!hasFrame && src ? "no-frame" : ""}`} onDoubleClick={onExpand}>
+      <div className={`video-stage ${!hasFrame && src ? "no-frame" : ""}`}>
         {error ? (
           <div className="video-stage-error"><ErrorState message={error} onRetry={onRetry} /></div>
         ) : src ? (
@@ -251,17 +233,9 @@ function VideoTile({
         ) : (
           <div className="video-loading">Đang nạp luồng phát video…</div>
         )}
-        <div className="video-stage-top">
-          <span>{job.camera_id}{job.view && job.view !== "unknown" ? ` · ${labelView(job.view)}` : ""}</span>
-        </div>
         <span className="video-stage-frame">khung {String(Math.round(currentTrackSeconds * fps)).padStart(4, "0")}</span>
         <span className="video-stage-clock">{clock(camClock)}</span>
         {!hasFrame && src && <div className="video-no-frame">Chưa có hình tại thời điểm này</div>}
-        {isAdmin && src && (
-          <a className="video-download" download={`${job.video_id}.mp4`} href={src} title="Tải video gốc">
-            <Download size={14} /> Tải video gốc
-          </a>
-        )}
         {src && (
           <button aria-label="Mở video lớn" className="video-expand-button" onClick={onExpand} title="Mở video lớn" type="button">
             <Maximize2 size={15} />
@@ -271,22 +245,20 @@ function VideoTile({
       <div className="video-tile-caption">
         <div className="video-tile-caption-heading">
           <div className="video-tile-name" title={isAdmin ? job.video_id : undefined}>
-            {isAdmin ? (
-              <>
-                <strong>{job.original_filename || job.video_id}</strong>
-                {job.original_filename && <span className="video-tile-system-id">{job.video_id}</span>}
-                <span className="video-tile-camera">{job.camera_id}</span>
-              </>
-            ) : (
-              <strong>{job.camera_id}</strong>
+            <strong>{job.camera_id}{job.view && job.view !== "unknown" ? ` · ${labelView(job.view)}` : ""}</strong>
+            {isAdmin && <span className="video-tile-system-id">{job.original_filename || job.video_id}</span>}
+          </div>
+          <div className="video-tile-meta">
+            <span>{formatDate(job.start_time)}</span>
+            {isAdmin && src && (
+              <a className="video-download" download={`${job.video_id}.mp4`} href={src} title="Tải video gốc">
+                <Download size={13} /> Tải video gốc
+              </a>
             )}
           </div>
-          <span>{formatDate(job.start_time)}</span>
         </div>
-        {!hasBoxes && (
+        {!hasBoxes && fallbackPresence.length > 0 && (
           <div className="video-legacy-footer">
-            <span className="video-legacy-badge">Đợt cũ: chưa có khung xe theo từng khung hình</span>
-            {fallbackPresence.length > 0 && (
               <div aria-label="Xe hiện diện trong video" className="video-presence-chips">
                 {fallbackPresence.map((track) => {
                   if (!track) return null;
@@ -299,7 +271,7 @@ function VideoTile({
                       className={`video-presence-chip ${selectedTrack && localTrackKey(selectedTrack) === localTrackKey(track) ? "selected" : ""}`}
                       key={track.tracklet_id}
                       onClick={() => {
-                        onSelectTrack(track);
+                        onSelectTrack(track, job.camera_id);
                         if (sampleBox && videoStartMs != null) {
                           onJumpToTime(videoStartMs + (sampleBox.frame / fps) * 1000);
                         }
@@ -313,11 +285,186 @@ function VideoTile({
                   );
                 })}
               </div>
-            )}
           </div>
         )}
       </div>
     </article>
+  );
+}
+
+// Large view of one camera: draws the same boxes as the tile and lets the user pick vehicles in it.
+function ExpandedVideo({
+  job, src, error, isAdmin, startAt, selectedTrack, showAllBoxes, onSelectTrack, onRetry, onClose,
+}) {
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const hitboxes = useRef([]);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(startAt || 0);
+  const [duration, setDuration] = useState(0);
+  const fps = Number(job.video?.fps) > 0 ? Number(job.video.fps) : 25;
+  const boxIndexes = useMemo(
+    () => (Array.isArray(job.tracklets) ? job.tracklets : [])
+      .filter((track) => track && typeof track === "object")
+      .map(buildBoxIndex)
+      .filter((index) => index.boxes.length),
+    [job.tracklets],
+  );
+  const selectedKey = selectedTrack ? localTrackKey(selectedTrack) : null;
+  const videoStartMs = timestampMs(job.video?.start_time || job.start_time);
+  const drawRef = useRef(() => {});
+  drawRef.current = () => {
+    const canvas = canvasRef.current;
+    const video = videoRef.current;
+    if (!canvas || !video) return;
+    hitboxes.current = drawFrameOverlay(canvas, video, {
+      boxIndexes,
+      fps,
+      width: Number(job.video?.width) || 0,
+      height: Number(job.video?.height) || 0,
+      selectedKey,
+      showAll: showAllBoxes,
+      label: vehicleLabel,
+    });
+  };
+
+  useEffect(() => {
+    let frameId = 0;
+    const tick = () => {
+      drawRef.current();
+      const video = videoRef.current;
+      if (video) setTime(video.currentTime);
+      frameId = window.requestAnimationFrame(tick);
+    };
+    frameId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frameId);
+  }, []);
+
+  function close() {
+    onClose(videoRef.current?.currentTime ?? time);
+  }
+
+  function togglePlay() {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) video.play().catch(() => {});
+    else video.pause();
+  }
+
+  function step(direction) {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(video.duration)) return;
+    video.pause();
+    video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + direction / fps));
+  }
+
+  function hitAt(event) {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    return hitTestBoxes(hitboxes.current, event.clientX - rect.left, event.clientY - rect.top);
+  }
+
+  const title = `Camera ${job.camera_id}${job.view && job.view !== "unknown" ? ` · ${labelView(job.view)}` : ""}`;
+  const clockNow = videoStartMs == null ? null : videoStartMs + time * 1000;
+  const shownTrack = selectedTrack;
+
+  return (
+    <Modal className="video-expanded-modal" onClose={close} title={title} wide>
+      <div className="video-modal-bar">
+        <span className="muted-hint">
+          {isAdmin ? `${job.original_filename || job.video_id} · ` : ""}Bấm vào khung xe để xem thông tin
+        </span>
+        <div className="video-modal-actions">
+          <button className="btn btn-sm" onClick={onRetry} type="button"><RefreshCw size={13} /> Làm mới link phát</button>
+          {isAdmin && src && (
+            <a className="btn btn-sm" download={`${job.video_id}.mp4`} href={src}><Download size={13} /> Tải video gốc</a>
+          )}
+        </div>
+      </div>
+      <div className="video-expanded-layout">
+        <div className="video-expanded-main">
+          <div className="video-stage video-expanded-stage">
+            {error ? (
+              <div className="video-stage-error"><ErrorState message={error} onRetry={onRetry} /></div>
+            ) : src ? (
+              <>
+                <video
+                  aria-label={`Video ${job.camera_id}`}
+                  className="video-player"
+                  muted
+                  onLoadedMetadata={(event) => {
+                    const video = event.currentTarget;
+                    setDuration(Number.isFinite(video.duration) ? video.duration : 0);
+                    if (startAt > 0 && Number.isFinite(video.duration)) video.currentTime = Math.min(startAt, video.duration);
+                  }}
+                  onPause={() => setPlaying(false)}
+                  onPlay={() => setPlaying(true)}
+                  playsInline
+                  preload="auto"
+                  ref={videoRef}
+                  src={src}
+                />
+                <canvas
+                  aria-label={`Khung xe camera ${job.camera_id}`}
+                  className="video-overlay-canvas"
+                  onClick={(event) => {
+                    const hit = hitAt(event);
+                    onSelectTrack(hit?.track || null, job.camera_id);
+                  }}
+                  onMouseMove={(event) => {
+                    const hit = hitAt(event);
+                    event.currentTarget.style.cursor = hit ? "pointer" : "default";
+                    event.currentTarget.title = hit ? vehicleLabel(hit.track) : "";
+                  }}
+                  ref={canvasRef}
+                />
+              </>
+            ) : (
+              <div className="video-loading">Đang nạp luồng phát video…</div>
+            )}
+          </div>
+          <div className="video-expanded-controls">
+            <button className="btn pri btn-sm" disabled={!src || Boolean(error)} onClick={togglePlay} type="button">
+              {playing ? <Pause size={15} /> : <Play size={15} />}
+              {playing ? "Dừng" : "Phát"}
+            </button>
+            <button aria-label="Lùi một khung hình" className="btn btn-sm" disabled={playing || !src} onClick={() => step(-1)} type="button">◀ 1</button>
+            <button aria-label="Tiến một khung hình" className="btn btn-sm" disabled={playing || !src} onClick={() => step(1)} type="button">1 ▶</button>
+            <input
+              aria-label="Vị trí trong video"
+              className="video-expanded-seek"
+              disabled={!duration}
+              max={duration || 0}
+              min={0}
+              onChange={(event) => {
+                const video = videoRef.current;
+                if (video) video.currentTime = Number(event.target.value);
+              }}
+              step={1 / fps}
+              type="range"
+              value={Math.min(time, duration || 0)}
+            />
+            <span className="video-expanded-time">{mediaTime(time)} / {mediaTime(duration)} · {clock(clockNow)}</span>
+          </div>
+        </div>
+        <aside className="video-expanded-info">
+          {shownTrack ? (
+            <>
+              <strong>{vehicleLabel(shownTrack)}</strong>
+              <dl>
+                <div><dt>Camera</dt><dd>{shownTrack.camera_id || job.camera_id}</dd></div>
+                <div><dt>Loại xe</dt><dd>{labelVehicleType(shownTrack.vehicle_type)}</dd></div>
+                <div><dt>Thời gian</dt><dd>{clock(timestampMs(shownTrack.t_start))} – {clock(timestampMs(shownTrack.t_end))}</dd></div>
+                <div><dt>Màu</dt><dd>{labelColor(shownTrack.color)}</dd></div>
+                <div><dt>Biển số</dt><dd>{shownTrack.plate_text || "Chưa đọc được biển"}</dd></div>
+              </dl>
+            </>
+          ) : (
+            <p>Chưa chọn xe. Bấm vào một khung xe trên video.</p>
+          )}
+        </aside>
+      </div>
+    </Modal>
   );
 }
 
@@ -344,6 +491,7 @@ export default function VideosPage({
   const [followSelected, setFollowSelected] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const [selectedGlobalId, setSelectedGlobalId] = useState(initialGlobalId || "");
+  const [selectedCameraId, setSelectedCameraId] = useState("");
   const [masterTimeMs, setMasterTimeMs] = useState(0);
   const [videoReadyVersion, setVideoReadyVersion] = useState(0);
   const [expandedJob, setExpandedJob] = useState(null);
@@ -437,9 +585,11 @@ export default function VideosPage({
       .filter((track) => track && typeof track === "object")
       .map((track) => ({ ...track, job_id: job.job_id, camera_id: job.camera_id, batch_id: selectedBatchId })),
   ), [jobs, selectedBatchId]);
-  const selectedTrack = allTracks.find((track) => localTrackKey(track) === selectedGlobalId)
+  const selectedTrack = allTracks.find((track) => localTrackKey(track) === selectedGlobalId && track.camera_id === selectedCameraId)
+    || allTracks.find((track) => localTrackKey(track) === selectedGlobalId)
     || allTracks.find((track) => track?.global_id === selectedGlobalId)
     || null;
+  const legacyBatch = jobs.length > 0 && !jobs.some(jobHasBoxes);
   const selectedJourney = journeys.find((journey) =>
     (journey?.global_id && journey?.global_id === selectedTrack?.global_id)
     || journey?.vehicle_id === selectedTrack?.vehicle_id
@@ -541,8 +691,14 @@ export default function VideosPage({
     });
   }, [onNotify]);
 
-  const selectTrack = useCallback((track) => {
+  const selectTrack = useCallback((track, cameraId) => {
+    if (!track) {
+      setSelectedGlobalId("");
+      setSelectedCameraId("");
+      return;
+    }
     setSelectedGlobalId(localTrackKey(track));
+    setSelectedCameraId(cameraId || track.camera_id || "");
     setFollowSelected(true);
   }, []);
 
@@ -587,6 +743,13 @@ export default function VideosPage({
     Object.values(videoRefs.current).forEach((video) => video?.pause());
   }
 
+  // Closing the large view keeps the chosen vehicle and moves every camera to the moment being watched.
+  function closeExpandedVideo(seconds) {
+    const startMs = timestampMs(expandedJob?.video?.start_time || expandedJob?.start_time);
+    if (startMs != null && Number.isFinite(seconds)) setMasterTimeMs(startMs + seconds * 1000);
+    setExpandedJob(null);
+  }
+
   function stepFrame(direction) {
     const fps = Number(visibleJobs[0]?.video?.fps) > 0 ? Number(visibleJobs[0].video.fps) : 25;
     const nextMasterTime = Math.max(
@@ -627,6 +790,17 @@ export default function VideosPage({
   }
 
   const selectedBatch = batches.find((batch) => batch.batch_id === selectedBatchId) || null;
+  // Vehicles on screen now come first, so old batches without boxes can still be picked from the list.
+  const suggestedTracks = useMemo(() => {
+    const visibleCameraIds = new Set(visibleJobs.map((job) => job.camera_id));
+    const onScreen = allTracks.filter((track) => {
+      const start = timestampMs(track.t_start);
+      const end = timestampMs(track.t_end) ?? start;
+      return visibleCameraIds.has(track.camera_id) && start != null && masterTimeMs >= start && masterTimeMs <= end;
+    });
+    const rest = allTracks.filter((track) => !onScreen.includes(track));
+    return [...onScreen, ...rest].slice(0, legacyBatch ? 8 : 5);
+  }, [allTracks, legacyBatch, masterTimeMs, visibleJobs]);
   const firstEventId = selectedJourney?.event_ids?.[0] || selectedTrack?.event_id;
   const cropPath = selectedTrack?.crop_url;
   const duration = Number(selectedTrack?.duration_s);
@@ -742,6 +916,11 @@ export default function VideosPage({
 
           <div className="video-workspace">
             <section className="video-grid-column">
+              {legacyBatch && (
+                <p className="video-legacy-note">
+                  Đợt này xử lý bằng engine cũ nên không có khung xe để bấm. Chọn xe trong danh sách bên phải.
+                </p>
+              )}
               <div className={`video-quad-grid cams-${visibleJobs.length}`}>
                 {visibleJobs.map((job) => (
                   <VideoTile
@@ -770,8 +949,13 @@ export default function VideosPage({
 
             <aside className="card selected-vehicle-card">
               <div className="selected-vehicle-heading">
-                <span className="panel-kicker">CHI TIẾT</span>
-                <h2>Xe đang chọn</h2>
+                <div>
+                  <span className="panel-kicker">CHI TIẾT</span>
+                  <h2>Xe đang chọn</h2>
+                </div>
+                {selectedTrack && (
+                  <button className="text-button" onClick={() => selectTrack(null)} type="button">Bỏ chọn</button>
+                )}
               </div>
               {selectedTrack ? (
                 <>
@@ -831,8 +1015,8 @@ export default function VideosPage({
                 <div className="selected-vehicle-empty">
                   <Car size={30} />
                   <p>Chọn một khung xe để xem thông tin.</p>
-                  {allTracks.slice(0, 5).map((track) => (
-                    <button className="journey-suggestion" key={track?.tracklet_id} onClick={() => selectTrack(track)} type="button">
+                  {suggestedTracks.map((track) => (
+                    <button className="journey-suggestion" key={`${track.camera_id}-${track?.tracklet_id}`} onClick={() => selectTrack(track, track.camera_id)} type="button">
                       <span title={isAdmin ? track?.global_id || track?.tracklet_id : undefined}>
                         {vehicleLabel(track)}
                       </span>
@@ -852,14 +1036,17 @@ export default function VideosPage({
         />
       )}
       {expandedJob && (
-        <VideoModal
+        <ExpandedVideo
           error={errors[expandedJob.video_id]}
           isAdmin={isAdmin}
-          onClose={() => setExpandedJob(null)}
+          job={expandedJob}
+          onClose={closeExpandedVideo}
           onRetry={() => retryStream(expandedJob)}
-          sourceUrl={streams[expandedJob.video_id]}
+          onSelectTrack={selectTrack}
+          selectedTrack={selectedTrack}
+          showAllBoxes={showAllBoxes}
+          src={streams[expandedJob.video_id]}
           startAt={expandedJob.expandedStartAt || 0}
-          videoId={expandedJob.video_id}
         />
       )}
     </div>
