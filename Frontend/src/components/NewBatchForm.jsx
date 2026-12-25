@@ -25,12 +25,9 @@ import { DEFAULT_MATCH_SETTINGS, matchSettingsErrors, routeGapWarnings, toMatchO
 import MatchSettingsFields from "./MatchSettingsFields.jsx";
 import { pointsMatch, roiPointCount, scaleConfigPoints } from "../lib/roi.js";
 import { captureVideoFrame, readVideoSize } from "../lib/videoFrame.js";
+import { formatTimeTyping, normalizeTime, startFromFileName, stepTime } from "../lib/timeInput.js";
 
 const DEFAULT_ROUTE = { min_s: -3, max_s: 20 };
-
-function normalizeTimeInput(value) {
-  return String(value || "").replace(/[^0-9:]/g, "").slice(0, 8);
-}
 
 function formatDateTyping(value) {
   const digits = String(value || "").replace(/\D/g, "").slice(0, 8);
@@ -273,29 +270,33 @@ export default function NewBatchForm({
     if (tooLarge) onNotify(`Bỏ qua ${tooLarge} tệp vượt quá giới hạn 2,5 GB.`, true);
     if (!validFiles.length) return;
 
-    const { date, time } = getVietnamDateAndTime();
+    const { date: today } = getVietnamDateAndTime();
     const usedCameras = new Set(rows.map((row) => row.cameraId).filter(Boolean));
     const availableCameras = cameras.map((camera) => camera.cam_id).filter((id) => !usedCameras.has(id));
-    const additions = validFiles.map((file, index) => ({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
-      file,
-      previewUrl: URL.createObjectURL(file),
-      cameraId: availableCameras[index] || "",
-      view: null,
-      frameSize: null,
-      startDate: date,
-      startDateText: formatDateOnly(date),
-      startTime: time,
-      source: "clock_on_frame",
-      progress: 0,
-      status: "ready",
-      error: "",
-      uploadedVideoId: "",
-      duplicateCheckStatus: "checking",
-      duplicateSameBatch: false,
-      duplicateOtherBatches: [],
-      duplicateCheckError: "",
-    }));
+    // Date and time come from the file name when it has them (estimated); otherwise today's date and an empty time.
+    const additions = validFiles.map((file, index) => {
+      const fromName = startFromFileName(file.name);
+      return {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        cameraId: availableCameras[index] || "",
+        view: null,
+        frameSize: null,
+        startDate: fromName?.date || today,
+        startDateText: formatDateOnly(fromName?.date || today),
+        startTime: fromName?.time || "",
+        source: fromName ? "estimated" : "clock_on_frame",
+        progress: 0,
+        status: "ready",
+        error: "",
+        uploadedVideoId: "",
+        duplicateCheckStatus: "checking",
+        duplicateSameBatch: false,
+        duplicateOtherBatches: [],
+        duplicateCheckError: "",
+      };
+    });
     setRows((previous) => [...previous, ...additions]);
     additions.forEach((row) => {
       readVideoSize(row.previewUrl)
@@ -479,7 +480,9 @@ export default function NewBatchForm({
     if (rows.some((row) => !row.cameraId.trim())) errors.push("Mỗi video phải có mã camera.");
     const assigned = rows.map((row) => row.cameraId.trim()).filter(Boolean);
     if (new Set(assigned).size !== assigned.length) errors.push("Mỗi camera chỉ được gán một video trong đợt.");
-    const invalidTimes = rows.filter((row) => !combineDateAndTimeToIsoVn(row.startDate, row.startTime));
+    const missingTimes = rows.filter((row) => !row.startTime.trim());
+    if (missingTimes.length) errors.push(`${missingTimes.length} video chưa nhập giờ của khung hình đầu.`);
+    const invalidTimes = rows.filter((row) => row.startTime.trim() && !combineDateAndTimeToIsoVn(row.startDate, row.startTime));
     if (invalidTimes.length) errors.push(`${invalidTimes.length} video có ngày DD/MM/YYYY hoặc giờ HH:MM:SS không hợp lệ.`);
     if (!siteId.trim()) errors.push("Cần chọn hoặc nhập khu vực.");
     if (routes.some(routeIsInvalid)) errors.push("Mỗi đường đi cần hai camera khác nhau và Sớm nhất không lớn hơn Muộn nhất.");
@@ -713,12 +716,20 @@ export default function NewBatchForm({
                           />
                           <input
                             aria-label={`Giờ khung hình đầu của ${row.file.name}`}
-                            className={`in datetime-hms-in ${isValidHmsTime(row.startTime) ? "" : "in-error"}`}
+                            className={`in datetime-hms-in ${!row.startTime || isValidHmsTime(row.startTime) ? "" : "in-error"}`}
                             disabled={rowLocked(row)}
+                            inputMode="numeric"
                             maxLength={8}
-                            onChange={(event) => updateRow(row.id, { startTime: normalizeTimeInput(event.target.value) })}
-                            placeholder="13:09:35"
-                            title="Định dạng HH:MM:SS, ví dụ 13:09:35"
+                            onBlur={(event) => updateRow(row.id, { startTime: normalizeTime(event.target.value) })}
+                            onChange={(event) => updateRow(row.id, { startTime: formatTimeTyping(event.target.value) })}
+                            onKeyDown={(event) => {
+                              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                              event.preventDefault();
+                              const delta = (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 60 : 1);
+                              updateRow(row.id, { startTime: stepTime(event.currentTarget.value, delta) });
+                            }}
+                            placeholder="--:--:--"
+                            title="Gõ liền 6 số, ví dụ 130935 thành 13:09:35. Phím ↑/↓ chỉnh từng giây, giữ Shift để chỉnh từng phút."
                             type="text"
                             value={row.startTime}
                           />
