@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Download } from "lucide-react";
 import { AuthImage, Modal, useAuthImageUrl } from "./SharedUI.jsx";
 import { formatDateTimeSeconds, formatTimeOnly } from "../lib/format.js";
@@ -22,7 +22,6 @@ export default function PhotoViewer({ events, current, onSelect, onClose, onJour
   const previous = photos[index - 1];
   const next = photos[index + 1];
   const { src, failed } = useAuthImageUrl(index >= 0 ? current.image_path : "");
-  const [size, setSize] = useState(null);
   const strip = useRef(null);
 
   useEffect(() => {
@@ -41,17 +40,13 @@ export default function PhotoViewer({ events, current, onSelect, onClose, onJour
   if (index < 0) return null;
   const file = current.image_path.split("/").pop();
   const alt = "Ảnh xe tại " + (current.cam_name || current.cam_id || "camera");
-  // Natural size of the loaded crop; the image is never drawn larger than twice this.
-  const natural = size && size.src === src ? size : null;
 
   return (
     <Modal onClose={onClose} title={vehicleTitle(current)} wide className="photo-box">
       <div className="photo-body">
         <div className="photo-stage">
           {src ? (
-            <img alt={alt} className={natural ? "photo-main is-sized" : "photo-main"} src={src} draggable={false}
-              style={natural ? { "--photo-nw": natural.w, "--photo-nh": natural.h } : undefined}
-              onLoad={(e) => setSize({ src, w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })} />
+            <img alt={alt} className="photo-main" src={src} draggable={false} />
           ) : (
             <span className="photo-main photo-main-empty">{failed ? "Không thể tải ảnh." : "Đang tải ảnh…"}</span>
           )}

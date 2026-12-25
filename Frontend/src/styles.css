@@ -803,6 +803,7 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .photo-tile { border: 1px solid var(--line); display: grid; gap: 4px; padding: 10px; border-radius: 10px; background: white; text-align: left; color: var(--navy); overflow-wrap: anywhere; }
 .photo-tile:hover, .photo-tile:focus-visible { border-color: var(--blue); }
 .photo-tile > span { font-size: 13px; color: #55657c; }
+.photo-tile > .photo-tile-batch { font-size: 12px; color: #66758c; }
 .photo-preview { position: relative; display: block; min-width: 0; }
 .photo-crop { display: grid; place-items: center; width: 100%; height: 146px; object-fit: contain; background: #f3f6fa; border-radius: 7px; margin-bottom: 6px; }
 .zoom-photo .feature-toolbar { justify-content: center; }
@@ -942,6 +943,7 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .events-filter > .btn { flex: none; align-self: flex-end; }
 /* Camera name keeps a minimum width so it never breaks word by word. */
 .events-cam { display: inline-block; min-width: 88px; }
+.events-batch { display: inline-block; min-width: 150px; color: #34425a; font-size: 13px; }
 /* 701–1280 px: tighter cell padding so the event table fits. */
 @media (min-width: 701px) and (max-width: 1280px) {
   .events-table th, .events-table td { padding-inline: 8px; }
@@ -1020,6 +1022,7 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .search-card-title { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .search-card-noplate { color: #8a97ab; font-weight: 600; }
 .search-card-route { color: #34425a; font-size: 14px; overflow-wrap: anywhere; }
+.search-card-batch { color: #66758c; font-size: 13px; overflow-wrap: anywhere; }
 .search-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: #66758c; font-size: 13px; font-variant-numeric: tabular-nums; }
 .search-conf { padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .search-conf.is-ok { background: #e8f6ee; color: #157347; }
@@ -1048,13 +1051,12 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 
 /* === Khung xem ảnh xe === */
 .modal:focus { outline: none; }
-.photo-box { --photo-h: clamp(200px, calc(90vh - 280px), 560px); }
+.photo-box { --photo-h: clamp(200px, calc(90vh - 300px), 440px); }
 .photo-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.photo-stage { display: flex; justify-content: center; min-width: 0; }
-.photo-main { display: block; flex: none; max-width: 100%; max-height: var(--photo-h); border-radius: 8px; background: #101725; object-fit: contain; }
-/* Vừa khung nhưng không quá 2 lần kích thước gốc của ảnh */
-.photo-main.is-sized { width: min(100%, calc(var(--photo-nw) * 2px), calc(var(--photo-h) * var(--photo-nw) / var(--photo-nh))); height: auto; max-height: none; }
-.photo-main-empty { display: grid; place-items: center; width: min(100%, 480px); height: min(var(--photo-h), 320px); color: #d0d7e2; font-size: 14px; }
+/* Khung ảnh cố định: ảnh nào cũng phóng hoặc thu cho vừa khung, giữ tỉ lệ, nên đổi ảnh không làm hộp nhảy */
+.photo-stage { display: flex; justify-content: center; align-items: center; min-width: 0; height: var(--photo-h); border-radius: 8px; background: #101725; overflow: hidden; }
+.photo-main { display: block; width: 100%; height: 100%; object-fit: contain; }
+.photo-main-empty { display: grid; place-items: center; color: #d0d7e2; font-size: 14px; }
 .photo-caption { margin: 0; text-align: center; color: #3f4d63; font-size: 14px; overflow-wrap: anywhere; }
 .photo-strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 4px; }
 .photo-thumb { flex: none; display: grid; gap: 4px; justify-items: center; width: 84px; padding: 3px; border: 2px solid transparent; border-radius: 8px; background: #fff; color: #3f4d63; font-size: 12px; cursor: pointer; }
@@ -1069,7 +1071,7 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .photo-actions-end { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 /* Điện thoại: hộp chiếm cả màn hình, dải ảnh nhỏ cuộn ngang */
 @media (max-width: 767px) {
-  .modal.photo-box { position: fixed; inset: 0; width: auto; max-height: none; padding: 12px; border-radius: 0; overflow-y: auto; --photo-h: max(180px, calc(100vh - 290px)); }
+  .modal.photo-box { position: fixed; inset: 0; width: auto; max-height: none; padding: 12px; border-radius: 0; overflow-y: auto; --photo-h: clamp(180px, calc(100vh - 290px), 56vh); }
   .photo-thumb { width: 72px; }
   .photo-thumb-img { width: 62px; height: 48px; }
 }

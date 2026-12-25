@@ -3,7 +3,7 @@ import { Download, Search, ZoomIn } from "lucide-react";
 import { searchEventsApi } from "../api.js";
 import { AuthImage, EmptyState, ErrorState, LoadingSkeleton } from "../components/SharedUI.jsx";
 import PhotoViewer from "../components/PhotoViewer.jsx";
-import { formatCount, formatDate, formatDateTimeSeconds } from "../lib/format.js";
+import { batchLabelById, formatClipLabel, formatCount, formatDate, formatDateTimeSeconds } from "../lib/format.js";
 import { VEHICLE_COLORS, labelColor, labelConfidence, labelVehicleType } from "../lib/labels.js";
 
 const PAGE_SIZE = 25;
@@ -169,7 +169,7 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
             <span className="lbl">Đợt video</span>
             <select className="in" onChange={(e) => { setBatchId(e.target.value); setPage(0); }} value={batchId}>
               <option value="">Tất cả đợt</option>
-              {batches.map((b) => <option key={b.batch_id} value={b.batch_id}>{b.name || b.batch_id}</option>)}
+              {batches.map((b) => <option key={b.batch_id} value={b.batch_id}>{formatClipLabel(b, isAdmin)}</option>)}
             </select>
           </label>
           <button className="btn pri" type="submit"><Search size={14} /> Lọc</button>
@@ -197,6 +197,7 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
                   <strong>{ev.plate_text || "Chưa đọc biển"} · {ev.cam_id}</strong>
                   <span>{formatDateTimeSeconds(ev.timestamp)}</span>
                   <span>{labelVehicleType(ev.vehicle_type)} · {labelColor(ev.color)}</span>
+                  <span className="photo-tile-batch">Đợt {batchLabelById(batches, ev.batch_id, isAdmin)}</span>
                 </button>
               ))}
             </div>
@@ -207,6 +208,7 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
                   <th className="nowrap">Ảnh xe</th>
                   <th className="nowrap">Thời gian</th>
                   <th className="nowrap">Camera</th>
+                  <th className="nowrap">Đợt video</th>
                   <th className="nowrap">Biển số</th>
                   <th className="nowrap">Loại &amp; Màu</th>
                   <th className="nowrap">Độ tin cậy</th>
@@ -239,6 +241,7 @@ export default function EventsPage({ cameras, batches, isAdmin, onOpenJourneyByE
                         </div>
                       </td>
                       <td data-label="Camera"><strong className="events-cam">{ev.cam_name || ev.cam_id}</strong></td>
+                      <td data-label="Đợt video"><span className="events-batch">{batchLabelById(batches, ev.batch_id, isAdmin)}</span></td>
                       <td data-label="Biển số"><span className="plate-chip nowrap">{ev.plate_text || "Chưa đọc"}</span></td>
                       <td data-label="Loại & Màu">
                         <div>

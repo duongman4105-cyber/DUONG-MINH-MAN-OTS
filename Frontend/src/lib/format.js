@@ -217,3 +217,10 @@ export function formatClipLabel(batch, isAdmin = false) {
   if (isAdmin) parts.push(batch?.name || batch?.batch_id || "");
   return parts.filter(Boolean).join(" · ");
 }
+
+// The batch a result came from, named as on the video page; a batch missing from the list shows its id to admins.
+export function batchLabelById(batches, batchId, isAdmin = false) {
+  const batch = (batches || []).find((item) => item.batch_id === batchId);
+  if (batch) return formatClipLabel(batch, isAdmin);
+  return isAdmin && batchId ? batchId : "—";
+}

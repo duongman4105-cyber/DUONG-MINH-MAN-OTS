@@ -3,7 +3,9 @@ import { searchJourneys } from "../api.js";
 import PhotoViewer from "../components/PhotoViewer.jsx";
 import { Search, SlidersHorizontal, X } from "lucide-react";
 import { AuthImage, EmptyState, ErrorState, LoadingSkeleton } from "../components/SharedUI.jsx";
-import { formatCount, formatTimeOnly, getRangeBounds, toIsoVnOffset } from "../lib/format.js";
+import {
+  batchLabelById, formatClipLabel, formatCount, formatTimeOnly, getRangeBounds, toIsoVnOffset,
+} from "../lib/format.js";
 import { COLOR_LABELS, VEHICLE_COLORS, labelColor, labelConfidence, labelVehicleType, labelView } from "../lib/labels.js";
 
 const TYPES = [
@@ -218,9 +220,9 @@ export default function SearchPage({
   const extraChips = [
     ...pickedCams.map((id) => ({ id: `cam-${id}`, text: `Qua ${id}`, clear: () => toggleCam(id) })),
     minCams < 2 && { id: "min", text: "Cả xe qua 1 camera", clear: () => setField("minCams", 2) },
-    isAdmin && batch && {
+    batch && {
       id: "batch",
-      text: batches.find((b) => b.batch_id === batch)?.name || batch,
+      text: `Đợt ${batchLabelById(batches, batch, isAdmin)}`,
       clear: () => setField("batch", ""),
     },
     isAdmin && gid.trim() && { id: "gid", text: `Mã xe ${gid.trim()}`, clear: () => setField("gid", "") },
@@ -312,19 +314,18 @@ export default function SearchPage({
         <span>Chỉ xe đi qua từ 2 camera</span>
       </label>
 
+      <label className="search-field">
+        <span className="search-field-label">Đợt video</span>
+        <select className="in" onChange={change("batch")} value={batch}>
+          <option value="">Tất cả đợt</option>
+          {batches.map((b) => (
+            <option key={b.batch_id} value={b.batch_id}>{formatClipLabel(b, isAdmin)}</option>
+          ))}
+        </select>
+      </label>
+
       {isAdmin && (
         <div className="search-extra-admin">
-          <label className="search-field">
-            <span className="search-field-label">Đợt video</span>
-            <select className="in" onChange={change("batch")} value={batch}>
-              <option value="">Tất cả đợt</option>
-              {batches.map((b) => (
-                <option key={b.batch_id} value={b.batch_id}>
-                  {b.name || b.batch_id}{b.name ? ` · ${b.batch_id}` : ""}
-                </option>
-              ))}
-            </select>
-          </label>
           <label className="search-field">
             <span className="search-field-label">Mã xe</span>
             <input className="in" onChange={change("gid")} placeholder="Nhập mã đầy đủ" value={gid} />
@@ -509,6 +510,7 @@ export default function SearchPage({
                         : <span className="search-card-noplate">chưa đọc biển</span>}
                     </span>
                     <span className="search-card-route">{tr.camera_ids.length ? tr.camera_ids.join(" → ") : "—"}</span>
+                    <span className="search-card-batch">Đợt video: {batchLabelById(batches, tr.batch_id, isAdmin)}</span>
                     <span className="search-card-meta">
                       <span>{formatTrackTime(tr)}</span>
                       <span className={`search-conf is-${conf.tone}`}>{conf.text}</span>
