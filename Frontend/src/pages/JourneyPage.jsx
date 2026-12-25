@@ -10,7 +10,7 @@ import { findRoute } from "../lib/journeyOrder.js";
 import { describeColor, describePlate, normalizePlate } from "../lib/journeys.js";
 import { labelColor, labelConfidence, labelVehicleType } from "../lib/labels.js";
 import {
-  SELECTED_BOX_COLOR, buildBoxIndex, drawTrackBox, prepareOverlayCanvas, resolveTrackBox,
+  SELECTED_BOX_COLOR, buildBoxIndex, drawTrackBox, prepareOverlayCanvas, resolveTrackBox, videoFrameAt,
 } from "../lib/trackOverlay.js";
 
 // Seconds of video kept before the vehicle enters and after it leaves.
@@ -117,7 +117,7 @@ function StopVideo({ track, stop, event, title, cameraId }) {
       video.videoHeight || overlayJob?.video?.height,
     );
     if (!prepared?.frame || !hasBoxes) return;
-    const item = resolveTrackBox(boxIndex, Math.round(video.currentTime * fps));
+    const item = resolveTrackBox(boxIndex, videoFrameAt(video, fps));
     if (!item) return;
     drawTrackBox(prepared.context, prepared.rect, prepared.frame, item.box, {
       color: SELECTED_BOX_COLOR,

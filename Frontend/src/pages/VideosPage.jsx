@@ -7,9 +7,10 @@ import {
 } from "../api.js";
 import { AuthImage, EmptyState, ErrorState, Modal } from "../components/SharedUI.jsx";
 import { formatClipLabel, formatDate } from "../lib/format.js";
-import { labelColor, labelVehicleType, labelView } from "../lib/labels.js";
+import { COLOR_HEX, labelColor, labelVehicleType, labelView } from "../lib/labels.js";
 import {
   buildBoxIndex, drawFrameOverlay, hitTestBoxes, localTrackKey, parseKeyframeBox, trackColor,
+  watchPresentedFrames,
 } from "../lib/trackOverlay.js";
 
 const CAMERA_LIMIT = 4;
@@ -29,6 +30,18 @@ function mediaErrorMessage(event) {
 // "Xe máy · 59X1-234.56" or "Ô tô · chưa đọc biển": no internal ids for users.
 function vehicleLabel(track) {
   return `${labelVehicleType(track?.vehicle_type)} · ${track?.plate_text || "chưa đọc biển"}`;
+}
+
+// Tag on the box, as in the engine's result video: "2 xe máy", "1 ô tô 50E07225".
+function boxLabel(track) {
+  const number = Number(track?.local_track_id);
+  const prefix = track?.local_track_id != null && Number.isInteger(number) ? `${number} ` : "";
+  const plate = track?.plate_text ? ` ${track.plate_text}` : "";
+  return `${prefix}${labelVehicleType(track?.vehicle_type).toLowerCase()}${plate}`;
+}
+
+function boxSwatch(track) {
+  return track?.color ? COLOR_HEX[labelColor(track.color)] || null : null;
 }
 
 function timestampMs(value) {
@@ -139,6 +152,7 @@ function VideoTile({
       ? null
       : new ResizeObserver(redraw);
     observer?.observe(canvas);
+    const stopFrameWatch = watchPresentedFrames(video, redraw);
     video.addEventListener("loadedmetadata", redraw);
     video.addEventListener("seeked", redraw);
     video.addEventListener("timeupdate", redraw);
@@ -154,6 +168,7 @@ function VideoTile({
     }
     return () => {
       window.cancelAnimationFrame(animation);
+      stopFrameWatch();
       observer?.disconnect();
       video.removeEventListener("loadedmetadata", redraw);
       video.removeEventListener("seeked", redraw);
@@ -174,7 +189,8 @@ function VideoTile({
       height,
       selectedKey: selectedTrack ? localTrackKey(selectedTrack) : null,
       showAll: showAllBoxes,
-      label: vehicleLabel,
+      label: boxLabel,
+      swatch: boxSwatch,
       visible: hasFrame,
     });
   };
@@ -324,9 +340,12 @@ function ExpandedVideo({
       height: Number(job.video?.height) || 0,
       selectedKey,
       showAll: showAllBoxes,
-      label: vehicleLabel,
+      label: boxLabel,
+      swatch: boxSwatch,
     });
   };
+
+  useEffect(() => watchPresentedFrames(videoRef.current, () => drawRef.current()), [src]);
 
   useEffect(() => {
     let frameId = 0;
