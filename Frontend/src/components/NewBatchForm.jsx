@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, CalendarDays, Eye, Plus, RefreshCw, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import {
   checkDuplicateVideos,
@@ -832,8 +832,10 @@ export default function NewBatchForm({
                 {routes.map((route, index) => {
                   const outside = [route.from, route.to].filter((id) => id && !batchCameraIds.includes(id));
                   const update = (patch) => editRoutes((current) => current.map((item, position) => (position === index ? { ...item, ...patch } : item)));
+                  // The note about cameras outside the batch gets its own row so the inputs stay in line.
                   return (
-                    <tr className={outside.length ? "nb-route-outside" : ""} key={`route-${index}`}>
+                    <Fragment key={`route-${index}`}>
+                    <tr className={outside.length ? "nb-route-outside nb-route-has-note" : ""}>
                       <td>
                         <select aria-label="Từ camera" className="in" disabled={busy || Boolean(createdBatchId)} onChange={(event) => update({ from: event.target.value })} value={route.from}>
                           {routeCameraOptions(route.from).map((id) => <option key={id} value={id}>{id}</option>)}
@@ -844,7 +846,6 @@ export default function NewBatchForm({
                         <select aria-label="Tới camera" className="in" disabled={busy || Boolean(createdBatchId)} onChange={(event) => update({ to: event.target.value })} value={route.to}>
                           {routeCameraOptions(route.to).map((id) => <option key={id} value={id}>{id}</option>)}
                         </select>
-                        {outside.length > 0 && <span className="nb-outside-note">{outside.join(", ")} không có trong đợt này</span>}
                       </td>
                       <td><input aria-label="Sớm nhất (giây)" className="in nb-num" disabled={busy || Boolean(createdBatchId)} onChange={(event) => update({ min_s: event.target.value })} step="any" type="number" value={route.min_s} /></td>
                       <td><input aria-label="Muộn nhất (giây)" className="in nb-num" disabled={busy || Boolean(createdBatchId)} onChange={(event) => update({ max_s: event.target.value })} step="any" type="number" value={route.max_s} /></td>
@@ -852,6 +853,12 @@ export default function NewBatchForm({
                         <button aria-label={`Xóa đường ${route.from} đến ${route.to}`} className="icon-button icon-button-danger" disabled={busy || Boolean(createdBatchId)} onClick={() => editRoutes((current) => current.filter((_, position) => position !== index))} type="button"><X size={15} /></button>
                       </td>
                     </tr>
+                    {outside.length > 0 && (
+                      <tr className="nb-route-note-row">
+                        <td colSpan={6}><span className="nb-outside-note">{outside.join(", ")} không có trong đợt này</span></td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>

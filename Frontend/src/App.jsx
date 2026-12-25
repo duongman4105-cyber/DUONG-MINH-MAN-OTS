@@ -409,14 +409,15 @@ export default function App() {
     setToast(null);
   }
 
-  async function openVideoModal(videoId, startAt = 0) {
-    setVideoModal({ videoId, startAt, sourceUrl: "", error: "" });
+  // track (optional) draws that vehicle's box over the video; see VideoModal.
+  async function openVideoModal(videoId, startAt = 0, track = null) {
+    setVideoModal({ videoId, startAt, track, sourceUrl: "", error: "" });
     try {
       const res = await getVideoStreamUrl(videoId);
       const fullUrl = resolveApiUrl(res.stream_url);
-      setVideoModal({ videoId, startAt, sourceUrl: fullUrl, error: "" });
+      setVideoModal({ videoId, startAt, track, sourceUrl: fullUrl, error: "" });
     } catch (err) {
-      setVideoModal({ videoId, startAt, sourceUrl: "", error: err.message });
+      setVideoModal({ videoId, startAt, track, sourceUrl: "", error: err.message });
     }
   }
 
@@ -903,9 +904,10 @@ export default function App() {
           error={videoModal.error}
           isAdmin={isAdmin}
           onClose={() => setVideoModal(null)}
-          onRetry={openVideoModal}
+          onRetry={(videoId, startAt) => openVideoModal(videoId, startAt, videoModal.track)}
           sourceUrl={videoModal.sourceUrl}
           startAt={videoModal.startAt}
+          track={videoModal.track}
           videoId={videoModal.videoId}
         />
       )}

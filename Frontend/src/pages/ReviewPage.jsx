@@ -366,7 +366,13 @@ export default function ReviewPage({ batches, initialBatchId, pendingAllBatches,
                       disabled={!item.job?.video_id}
                       onClick={() => {
                         const offset = (Date.parse(item.ev?.timestamp) - Date.parse(item.job?.start_time)) / 1000;
-                        if (item.job?.video_id) onOpenVideo(item.job.video_id, Number.isFinite(offset) ? Math.max(0, offset - 1) : 0);
+                        if (!item.job?.video_id) return;
+                        onOpenVideo(item.job.video_id, Number.isFinite(offset) ? Math.max(0, offset - 1) : 0, {
+                          batchId,
+                          cameraId: item.cam,
+                          trackletId: item.tracklet,
+                          label: item.ev?.plate_text || labelVehicleType(item.ev?.vehicle_type),
+                        });
                       }}
                       type="button"
                     >

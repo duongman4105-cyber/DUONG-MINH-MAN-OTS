@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, Car, LoaderCircle, RefreshCw, ShieldAlert, X, ZoomIn, ZoomOut } from "lucide-react";
 import { getAuthenticatedBlobUrl, resolveApiUrl } from "../api.js";
 import { labelStatus } from "../lib/labels.js";
+import TrackVideoOverlay from "./TrackVideoOverlay.jsx";
 
 export function StatusBadge({ status }) {
   return <span className={`status-badge status-${status || "pending"}`}>{labelStatus(status)}</span>;
@@ -235,7 +236,9 @@ export function AuthImage({ path, alt = "Ảnh phương tiện", className = "ev
   return <img alt={alt} className={className} src={src} />;
 }
 
-export function VideoModal({ videoId, startAt = 0, sourceUrl, error, isAdmin, onRetry, onClose }) {
+// track (optional): { batchId, cameraId, trackletId, label } draws that vehicle's box over the video.
+export function VideoModal({ videoId, startAt = 0, sourceUrl, error, isAdmin, track = null, onRetry, onClose }) {
+  const videoRef = useRef(null);
   if (!videoId && !sourceUrl && !error) return null;
   const fullSrc = resolveApiUrl(sourceUrl);
   return (
@@ -263,20 +266,25 @@ export function VideoModal({ videoId, startAt = 0, sourceUrl, error, isAdmin, on
         </div>
       </div>
       {sourceUrl ? (
-        <video
-          autoPlay
-          className="video-player"
-          controls
-          key={fullSrc}
-          onLoadedMetadata={(e) => {
-            if (Number.isFinite(e.currentTarget.duration) && startAt > 0) {
-              e.currentTarget.currentTime = Math.min(startAt, e.currentTarget.duration);
-            }
-          }}
-          src={fullSrc}
-        >
-          Trình duyệt không hỗ trợ phát video.
-        </video>
+        <div className="video-modal-stage">
+          <video
+            autoPlay
+            className="video-player"
+            controls
+            key={fullSrc}
+            onLoadedMetadata={(e) => {
+              if (Number.isFinite(e.currentTarget.duration) && startAt > 0) {
+                e.currentTarget.currentTime = Math.min(startAt, e.currentTarget.duration);
+              }
+            }}
+            playsInline
+            ref={videoRef}
+            src={fullSrc}
+          >
+            Trình duyệt không hỗ trợ phát video.
+          </video>
+          {track && <TrackVideoOverlay src={fullSrc} track={track} videoRef={videoRef} />}
+        </div>
       ) : (
         <div style={{ display: "flex", minHeight: 200, alignItems: "center", justifyContent: "center" }}>
           {!error && <LoaderCircle className="spin" size={24} />}
