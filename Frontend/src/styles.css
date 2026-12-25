@@ -889,12 +889,16 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 
 /* Camera cards: name on its own line, status badge pinned top-right. */
 .camera-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
-.camera-card { display: grid; gap: 8px; padding: 14px; }
+.camera-card { display: grid; align-content: start; gap: 8px; padding: 14px; }
 .camera-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .camera-card-head > strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .camera-card-head > .status-badge { flex: none; }
 .camera-card-location { display: flex; align-items: center; gap: 5px; color: #5b6672; font-size: 13px; }
 .camera-card-region { color: #344054; font-size: 13px; font-weight: 600; }
+.camera-card-usage { color: #5b6672; font-size: 12.5px; overflow-wrap: anywhere; }
+.camera-card-usage summary { cursor: pointer; color: #34425a; font-weight: 600; }
+.camera-card-usage ul { display: grid; gap: 3px; max-height: 160px; margin: 6px 0 0; padding-left: 18px; overflow-y: auto; }
+.camera-limit-note { margin: 0 0 12px; }
 .camera-add-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end; gap: 12px; padding: 18px; }
 .camera-list { display: grid; gap: 14px; padding: 18px; }
 .camera-list h2 { margin: 0; font-size: 18px; }
